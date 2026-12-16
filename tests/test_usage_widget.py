@@ -277,7 +277,7 @@ class TestCollectSchema(unittest.TestCase):
 
     def test_schema_with_agy_fixture(self):
         now = datetime.now().astimezone()
-        data = usaged.collect(
+        data = usaged.collect(claude_runner=None, 
             now=now,
             agy_runner=_fake_agy_runner(AGY_FIXTURE),
             projects_dir=self.projects,
@@ -317,7 +317,7 @@ class TestCollectSchema(unittest.TestCase):
     def test_schema_when_agy_fails(self):
         """When agy fails, gemini/agy bars are null and errors recorded."""
         now = datetime.now().astimezone()
-        data = usaged.collect(
+        data = usaged.collect(claude_runner=None, 
             now=now,
             agy_runner=_fake_agy_runner_raises(RuntimeError("command failed")),
             projects_dir=self.projects,
@@ -335,7 +335,7 @@ class TestCollectSchema(unittest.TestCase):
 
     def test_schema_when_agy_not_found(self):
         now = datetime.now().astimezone()
-        data = usaged.collect(
+        data = usaged.collect(claude_runner=None, 
             now=now,
             agy_runner=_fake_agy_runner_raises(FileNotFoundError()),
             projects_dir=self.projects,
@@ -519,3 +519,37 @@ class TestServiceUnit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class TestClaudeOfficial(unittest.TestCase):
+    TEXT = ("You are currently using your subscription to power your Claude Code usage\n\n"
+            "Current session: 34% used · 2h 27m of 5h · resets Dec 16, 7:20pm (Asia/Singapore)\n"
+            "Current week (all models): 16% used · day 2 of 7 · resets Dec 22, 3am (Asia/Singapore)\n")
+
+    def test_parse(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime(2026, 12, 16, 16, 50, tzinfo=ZoneInfo("Asia/Singapore"))
+        bars = usaged.parse_claude_usage(self.TEXT, now)
+        self.assertAlmostEqual(bars["5h"]["used"], 0.34)
+        self.assertAlmostEqual(bars["week"]["used"], 0.16)
+        self.assertEqual(datetime.fromisoformat(bars["5h"]["resets"]), datetime(2026, 12, 16, 19, 20, tzinfo=ZoneInfo("Asia/Singapore")))
+        self.assertEqual(datetime.fromisoformat(bars["week"]["resets"]), datetime(2026, 12, 22, 3, 0, tzinfo=ZoneInfo("Asia/Singapore")))
+        self.assertTrue(all(b["source"] == "official" for b in bars.values()))
+
+    def test_year_rollover(self):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        now = datetime(2026, 12, 30, 12, 0, tzinfo=ZoneInfo("Asia/Singapore"))
+        bars = usaged.parse_claude_usage("Current week (all models): 5% used · resets Jan 2, 3am (Asia/Singapore)", now)
+        self.assertTrue(bars["week"]["resets"].startswith("2027-01-02"))
+
+    def test_collect_prefers_official_and_falls_back(self):
+        usaged._claude_cache.update(at=0.0, bars=None)
+        data = usaged.collect(agy_runner=lambda: "", claude_runner=lambda: self.TEXT)
+        self.assertEqual(data["providers"]["claude"]["5h"]["source"], "official")
+        usaged._claude_cache.update(at=0.0, bars=None)
+        def boom():
+            raise RuntimeError("offline")
+        data = usaged.collect(agy_runner=lambda: "", claude_runner=boom)
+        self.assertEqual(data["providers"]["claude"]["5h"]["source"], "estimate")
+        self.assertTrue(any("claude /usage" in e for e in data["errors"]))

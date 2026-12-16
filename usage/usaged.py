@@ -2,8 +2,9 @@
 """Hambe usage collector (Phase 5).
 
 Every 60 s writes ``~/.local/state/hambe/usage.json`` with how much of each AI
-subscription's 5-hour and weekly limit is used, for Claude (estimate from local
-logs), Gemini and agy (official, from ``agy usage``).
+subscription's 5-hour and weekly limit is used, for Claude (official, from Claude
+Code's own ``/usage``; estimate from local logs only if that fails), Gemini and agy
+(official, from ``agy usage``).
 
 CLI:
     python3 usage/usaged.py             # loop forever (60 s), write usage.json
@@ -11,8 +12,8 @@ CLI:
     python3 usage/usaged.py --stdout    # print the JSON instead of writing it
     python3 usage/usaged.py --once --stdout   # print one pass, then exit
 
-Stdlib only. The only external command run is ``agy usage`` (it reads quota; it
-uses no model tokens). Never prints, logs or stores tokens or credentials.
+Stdlib only. External commands: ``agy usage`` and ``claude -p /usage`` (both read
+quota and use no model tokens; claude's is run at most every 5 minutes). Never prints, logs or stores tokens or credentials.
 """
 from __future__ import annotations
 
@@ -23,8 +24,10 @@ import sqlite3
 import subprocess
 import sys
 import time
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HAMBE_DIR = Path(__file__).resolve().parents[1]
 STATE = Path(os.environ.get("HAMBE_STATE") or Path.home() / ".local" / "state" / "hambe")
@@ -34,6 +37,8 @@ LIMITS_FILE = HAMBE_DIR / "usage" / "limits.json"
 CLAUDE_PROJECTS = Path.home() / ".claude" / "projects"
 
 AGY_TIMEOUT = 30
+CLAUDE_TIMEOUT = 60
+CLAUDE_EVERY = 300          # seconds between `claude -p /usage` reads
 LOOP_SECONDS = 60
 
 # Fallback Claude Pro limits (tokens) if limits.json is missing/unreadable.
@@ -246,6 +251,72 @@ def _claude_token_sums(
     return tokens_5h, tokens_week, oldest_5h
 
 
+_MONTHS = {m: i for i, m in enumerate(
+    ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"), 1)}
+_CLAUDE_LINE = re.compile(
+    r"^Current (session|week \(all models\))\s*:\s*(\d+(?:\.\d+)?)%\s*used.*?resets\s+"
+    r"([A-Za-z]{3})\s+(\d{1,2}),\s*(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*(?:\(([^)]+)\))?",
+    re.I | re.M)
+
+
+def parse_claude_usage(text: str, now: datetime) -> dict:
+    """Parse Claude Code's ``/usage`` text into {"5h": bar, "week": bar} (missing rows omitted).
+
+    ``Current session: 34% used · 2h 27m of 5h · resets Dec 16, 7:20pm (Asia/Singapore)``
+    ``Current week (all models): 16% used · day 2 of 7 · resets Dec 22, 3am (Asia/Singapore)``
+    """
+    out: dict = {}
+    for m in _CLAUDE_LINE.finditer(text or ""):
+        kind, pct, mon, day, hh, mm, ampm, tzname = m.groups()
+        window = "5h" if kind.lower() == "session" else "week"
+        hour = int(hh) % 12 + (12 if ampm.lower() == "pm" else 0)
+        try:
+            tz = ZoneInfo(tzname) if tzname else now.tzinfo
+        except Exception:  # noqa: BLE001
+            tz = now.tzinfo
+        resets = None
+        month = _MONTHS.get(mon.lower())
+        if month:
+            dt = datetime(now.year, month, int(day), hour, int(mm or 0), tzinfo=tz)
+            if dt < now - timedelta(days=2):          # e.g. "Jan 2" seen on Dec 30
+                dt = dt.replace(year=now.year + 1)
+            resets = dt.astimezone().isoformat()
+        out[window] = {"used": max(0.0, min(1.0, float(pct) / 100.0)), "resets": resets, "source": "official"}
+    return out
+
+
+def _run_claude_usage() -> str:
+    """Run ``claude -p /usage`` (built-in command: no model call, no tokens) and return its text."""
+    d = STATE / "claude-usage-cwd"     # fixed folder: Claude Code keys its per-project state by folder
+    d.mkdir(parents=True, exist_ok=True)
+    proc = subprocess.run(
+        ["claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence",
+         "--strict-mcp-config", "--setting-sources", ""],
+        capture_output=True, text=True, timeout=CLAUDE_TIMEOUT, cwd=d,
+        env={**os.environ, "DISABLE_AUTOUPDATER": "1"},
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"claude /usage exited {proc.returncode}: {proc.stderr.strip()[:200]}")
+    data = json.loads(proc.stdout)
+    if (data.get("usage") or {}).get("output_tokens"):
+        raise RuntimeError("claude /usage unexpectedly used model tokens")
+    return data.get("result") or ""
+
+
+_claude_cache: dict = {"at": 0.0, "bars": None}
+
+
+def official_claude(now: datetime, runner=_run_claude_usage, every: float = CLAUDE_EVERY) -> dict | None:
+    """Real Claude bars, refreshed at most every ``every`` seconds. None if unavailable."""
+    if _claude_cache["bars"] is not None and time.time() - _claude_cache["at"] < every:
+        return _claude_cache["bars"]
+    bars = parse_claude_usage(runner(), now)
+    if "5h" not in bars and "week" not in bars:
+        raise RuntimeError("claude /usage: no usage lines found")
+    _claude_cache.update(at=time.time(), bars=bars)
+    return bars
+
+
 def estimate_claude(
     now: datetime, projects_dir: Path, db_path: Path, limits: dict
 ) -> dict:
@@ -274,6 +345,7 @@ def collect(
     now: datetime | None = None,
     *,
     agy_runner=_run_agy_usage,
+    claude_runner=_run_claude_usage,
     projects_dir: Path | None = None,
     db_path: Path | None = None,
     limits_path: Path | None = None,
@@ -291,13 +363,20 @@ def collect(
     errors: list[str] = []
     providers: dict[str, dict] = {}
 
-    # --- Claude (estimate) ---
+    # --- Claude: official from `claude -p /usage`; local estimate only as a fallback ---
+    official = None
+    if claude_runner is not None:
+        try:
+            official = official_claude(now, claude_runner)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"claude /usage: {e}")
     limits = _load_limits(limits_path)
     try:
-        providers["claude"] = estimate_claude(now, projects_dir, db_path, limits)
+        est = estimate_claude(now, projects_dir, db_path, limits)
     except Exception as e:  # noqa: BLE001
         errors.append(f"claude estimate: {e}")
-        providers["claude"] = {"5h": None, "week": None}
+        est = {"5h": None, "week": None}
+    providers["claude"] = {w: (official or {}).get(w) or est.get(w) for w in ("5h", "week")}
 
     # --- Gemini + agy (official, from `agy usage`) ---
     agy_providers: dict[str, dict] = {}
