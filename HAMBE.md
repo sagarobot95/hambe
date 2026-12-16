@@ -399,6 +399,18 @@ and Claude Sonnet/Opus on agy's Claude pool.
 - agy runner fix: `--disable-slash-commands` made agy ignore `--mode plan` (not read-only!). Removed; prompts that
   start with "/" are prefixed instead, and delegations tell the model not to use tools.
 
+### 3.5h Parallel cloud builds (built 2026-12-16)
+`/build all` calls `build_start`: cloud modules (claude/agy in hambe.yaml) build in background threads inside the
+MCP server (`delegate/parallel.py`), **up to 3 at a time** (max 4), each in its own worktree. Scanner and quota run
+for every module before anything is sent; worktrees are created one at a time (git locks the repo).
+- A module waits for modules it depends on (`plan.dependencies`: lines with "depends on / uses / requires / after…"
+  naming another module's id, name, path or "Module N"); if one fails, it is skipped. A cycle → dependencies ignored.
+- Required real checks run automatically after each cloud build (GNOME checks one at a time, script checks 2).
+- Before each start: pool out of quota or ≥90% → skipped. After 2 failures (build or check) nothing new starts.
+- Local modules are listed for the orchestrator to build one at a time meanwhile (the GPU is the limit).
+- `build_status(job, wait)` returns states and each finished module's result once. Merges stay one at a time,
+  each approved by the user.
+
 ### 3.5 Usage log
 SQLite at `~/.local/state/hambe/usage.db`. Fields: `ts, provider, model, kind, complexity,
 tokens_in, tokens_out, cost, latency_s, ok, escalated`. The policy (step 4) and the widget read it.

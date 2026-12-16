@@ -9,6 +9,7 @@ The only path from Hambe to cloud models. Every cloud call passes the gate:
 import json
 import os
 import sys
+import threading
 import traceback
 from pathlib import Path
 
@@ -19,6 +20,7 @@ import checks_auto  # noqa: E402
 import laya  # noqa: E402
 import memory  # noqa: E402
 import modelpick  # noqa: E402
+import parallel  # noqa: E402
 import plan as planlib  # noqa: E402
 import policy  # noqa: E402
 import project  # noqa: E402
@@ -170,6 +172,29 @@ TOOLS = [
             "task": {"type": "string", "description": "a short description of the subtask"},
             "provider": {"type": "string", "enum": ["claude", "agy"], "description": "omit to consider both"}},
             "required": ["task"]},
+    },
+    {
+        "name": "build_start",
+        "description": "Start several module builds at once. Cloud modules (assigned claude/agy in hambe.yaml) build in "
+                       "the background, up to max_parallel at a time, each in its own worktree; a module waits for "
+                       "modules it depends on; required real checks run automatically after each build; no new builds "
+                       "start after 2 failures. Local modules are NOT run here: the result lists them for you to build "
+                       "one at a time with build_module while the cloud ones run. Then follow with build_status.",
+        "inputSchema": {"type": "object", "properties": {
+            "modules": {"type": "array", "items": {"type": "string"}, "description": "module ids; omit for all assigned"},
+            "max_parallel": {"type": "integer", "minimum": 1, "maximum": 4},
+            "project_dir": {"type": "string"},
+            "task_id": {"type": "string"}}},
+    },
+    {
+        "name": "build_status",
+        "description": "Progress of a build_start job. Waits up to `wait` seconds for the next module to finish, then "
+                       "returns every module's state and the full result (files, builder notes, check evidence) of "
+                       "modules that finished since the last call.",
+        "inputSchema": {"type": "object", "properties": {
+            "job": {"type": "string"},
+            "wait": {"type": "integer", "minimum": 0, "maximum": 300},
+            "full": {"type": "boolean", "description": "repeat results already shown"}}, "required": ["job"]},
     },
 ]
 
@@ -357,6 +382,20 @@ def tool_build_module(a):
                 f"{entry.get('path')}. When done, run plan_checks, the project's tests and the required real "
                 f"checks there, show the real output, then ask the user before merging {branch}.{note}\n\n"
                 f"{checks_auto.required_text(wt, entry.get('path'), sec)}\n\n## Module plan\n{sec}"), False
+    text, is_err = _cloud_build(proj, mid, b, model, entry, reason, wt, branch, a.get("task_id"))
+    return text + (note if not is_err else ""), is_err
+
+
+_REC_LOCK = threading.Lock()
+
+
+def _record(proj, event, **f):
+    with _REC_LOCK:
+        memory.record(proj, event, **f)
+
+
+def _cloud_prompt_checked(proj, mid, b, model, entry, wt):
+    """The scanned cloud prompt; raises Refused if the scanner or the quota says no (nothing sent)."""
     try:
         prompt, ctx = builder.cloud_prompt(proj, mid, entry, wt)
     except builder.BuildError as e:
@@ -370,6 +409,11 @@ def tool_build_module(a):
     pool = _pool(b, model)
     if usage.exhausted(pool):
         raise Refused(f"{pool} is out of quota; use via local or the other provider (needs /delulu).")
+    return prompt
+
+
+def _cloud_build(proj, mid, b, model, entry, reason, wt, branch, task_id=None, prompt=None):
+    prompt = prompt or _cloud_prompt_checked(proj, mid, b, model, entry, wt)
     cwd = builder.empty_cwd()
     if b == "claude":
         res = runners.run_claude(prompt, model=model, cwd=cwd, system=builder.BUILD_SYSTEM,
@@ -378,9 +422,9 @@ def tool_build_module(a):
         res = runners.run_agy(builder.BUILD_SYSTEM + "\n\n" + prompt, model=model, cwd=cwd, mode="plan",
                               json_schema=builder.FILES_SCHEMA, timeout=1800)
     btopics = memory.topics_of(" ".join([mid, entry.get("path") or "", prompt[:20000]]))
-    head, is_err = _finish(b, model, "build", prompt, res, a.get("task_id"), f"build-{mid}")
+    head, is_err = _finish(b, model, "build", prompt, res, task_id, f"build-{mid}")
     if is_err:
-        memory.record(proj, "build", module=mid, builder=b, model=model, ok=False, error=(res.get("error") or "")[:200],
+        _record(proj, "build", module=mid, builder=b, model=model, ok=False, error=(res.get("error") or "")[:200],
                       path=entry.get("path"), topics=btopics)
         return head + f"\nFallback: build it locally with build_module(module='{mid}', via='local').", True
     try:
@@ -388,7 +432,7 @@ def tool_build_module(a):
     except (builder.BuildError, ValueError) as e:
         return f"{head.splitlines()[0]}\nCould not read the builder's output: {e}", True
     written, rejected = builder.apply_files(wt, entry.get("path"), d["files"])
-    memory.record(proj, "build", module=mid, builder=b, model=model, ok=True, files=written, rejected=rejected,
+    _record(proj, "build", module=mid, builder=b, model=model, ok=True, files=written, rejected=rejected,
                   latency_s=round(res.get("latency_s", 0), 1), path=entry.get("path"), topics=btopics)
     stat = builder._git(wt, "status", "--short", check=False)
     return (f"{head.splitlines()[0]}\nBuilt «{mid}» with {b}/{model} ({reason}).\nWorktree: {wt} (branch {branch})\n"
@@ -396,7 +440,7 @@ def tool_build_module(a):
             + (f"REJECTED (outside {entry.get('path')}): {', '.join(rejected)}\n" if rejected else "")
             + f"git status:\n{stat}\n\nBuilder notes: {d.get('notes', '')}\n\n"
               f"{checks_auto.required_text(wt, entry.get('path'))}\n\nNext: run plan_checks, the tests and the "
-              f"required real checks in the worktree, show real output, then ask the user before merging.{note}"), False
+              f"required real checks in the worktree, show real output, then ask the user before merging."), False
 
 
 def tool_lesson_propose(a):
@@ -463,11 +507,118 @@ def tool_pick_model(a):
                        "why": why}, indent=1), False
 
 
+_CHECK_SEMA = {"gnome_extension": threading.Semaphore(1), "script": threading.Semaphore(2)}
+
+
+def _auto_checks(proj, mid, wt, path, section):
+    """Run the module's required real checks (same as run_check). -> (all passed, evidence text)."""
+    req = checks_auto.required(wt, path, section)
+    if not req:
+        return True, "Required real checks: none detected for this module (still run plan_checks)."
+    ok_all, out = True, []
+    for kind, target, then in req:
+        if "<" in target:
+            ok_all = False
+            out.append(f"[{kind}] FAILED: expected {target}, but the builder did not create it.")
+            _record(proj, "check", kind=kind, target=target, ok=False, module=mid, summary="expected files missing")
+            continue
+        with _CHECK_SEMA.get(kind, threading.Semaphore(1)):
+            verdict, text = checks_auto.run(kind, Path(target), then)
+        ok_all &= bool(verdict)
+        out.append(f"[{kind}] {target}\n{text}")
+        _record(proj, "check", kind=kind, target=str(target), ok=verdict, module=mid,
+                summary=(text.splitlines() or [""])[0][:160])
+    return ok_all, "Required real checks (run automatically):\n" + "\n\n".join(out)
+
+
+def tool_build_start(a):
+    proj = Path(a.get("project_dir") or os.getcwd()).expanduser().resolve()
+    y = project.load(proj)
+    if not y.get("modules"):
+        raise Refused("no assignments in hambe.yaml yet; run /implement first.")
+    mods = planlib.parse_modules(Path(y["plan"]).read_text()) if y.get("plan") and Path(y["plan"]).is_file() else []
+    sections = {m["id"]: m.get("section", "") for m in mods}
+    wanted = a.get("modules") or [m for m in ([x["id"] for x in mods] or list(y["modules"])) if m in y["modules"]]
+    cloud, local, refused, info = [], [], [], {}
+    for mid in wanted:
+        try:
+            b, model, entry, reason = builder.resolve(proj, mid, None)
+        except builder.BuildError as e:
+            refused.append(f"- {mid}: {e}")
+            continue
+        if b == "local":
+            local.append(mid)
+            continue
+        try:
+            wt, branch, _dirty = builder.worktree(proj, mid)       # one at a time: git locks the repo
+            prompt = _cloud_prompt_checked(proj, mid, b, model, entry, wt)
+        except (builder.BuildError, Refused) as e:
+            refused.append(f"- {mid}: {e}")
+            continue
+        info[mid] = dict(b=b, model=model, entry=entry, reason=reason, wt=wt, branch=branch, prompt=prompt)
+        cloud.append(mid)
+    deps = planlib.dependencies(mods) if mods else {}
+
+    def build(mid):
+        i = info[mid]
+        text, is_err = _cloud_build(proj, mid, i["b"], i["model"], i["entry"], i["reason"], i["wt"], i["branch"],
+                                    a.get("task_id"), prompt=i["prompt"])
+        return not is_err, text
+
+    def checks(mid):
+        i = info[mid]
+        return _auto_checks(proj, mid, i["wt"], i["entry"].get("path"), sections.get(mid, ""))
+
+    def quota_ok(mid):
+        pool = _pool(info[mid]["b"], info[mid]["model"])
+        if usage.exhausted(pool):
+            return False, f"{pool} is out of quota"
+        if policy._near_limit(pool, _usage_bars()):
+            return False, f"{pool} is at 90%+ of its limit; build it later or locally"
+        return True, ""
+
+    lines = []
+    if cloud:
+        job = parallel.submit(parallel.Job(cloud, deps, build, checks, quota_ok,
+                                           max_parallel=a.get("max_parallel") or 3))
+        lines.append(f"Started job {job.id}: {len(cloud)} cloud build(s), up to {job.max_parallel} at a time.")
+        for mid in cloud:
+            d = sorted(job.deps[mid])
+            lines.append(f"- {mid}: {info[mid]['b']}/{info[mid]['model']}" + (f" (after {', '.join(d)})" if d else ""))
+        if job.cycle_note:
+            lines.append(f"Note: {job.cycle_note}.")
+    else:
+        lines.append("No cloud modules to start.")
+    if local:
+        lines.append(f"\nLocal modules (build them yourself NOW, one at a time, with build_module, while the cloud "
+                     f"builds run): {', '.join(local)}")
+    if refused:
+        lines.append("\nNot started (nothing was sent for these):\n" + "\n".join(refused))
+    if cloud:
+        lines.append(f"\nFollow progress with build_status(job='{job.id}', wait=120). Show the user each result as "
+                     f"it arrives. Merge nothing until the user approves each branch, one at a time.")
+    return "\n".join(lines), not cloud and not local
+
+
+def tool_build_status(a):
+    job = parallel.get(a["job"])
+    if not job:
+        raise Refused(f"no job {a['job']} in this session (jobs live only while Hambe runs).")
+    job.wait(min(int(a.get("wait", 120)), 300))
+    text = job.status(full=bool(a.get("full")))
+    if job.done():
+        text += ("\n\nAll builds finished. For each PASSED module: run plan_checks commands in its worktree and "
+                 "show real output, then ask the user before merging its branch (one at a time). For FAILED ones, "
+                 "show why; offer a local rebuild (build_module via local) or a different model. Suggest /verdict "
+                 "after the user reviews.")
+    return text, False
+
+
 HANDLERS = {"hambe_status": tool_hambe_status, "task_start": tool_task_start, "delegate": tool_delegate,
             "web_search": tool_web_search, "task_summary": tool_task_summary,
             "implement_analyze": tool_implement_analyze, "project_assignments": tool_project_assignments,
             "plan_checks": tool_plan_checks, "build_module": tool_build_module,
-            "run_check": tool_run_check, "pick_model": tool_pick_model, "hambe_report": tool_hambe_report, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
+            "run_check": tool_run_check, "pick_model": tool_pick_model, "build_start": tool_build_start, "build_status": tool_build_status, "hambe_report": tool_hambe_report, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
 
 
 def handle(msg):

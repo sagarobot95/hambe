@@ -159,3 +159,30 @@ def interface_parts(section):
         if INTERFACE.search(title):
             out.append("\n".join(lines[i:end]).strip())
     return "\n\n".join(out)
+
+
+DEP_LINE = re.compile(r"(?i)\b(depends?\s+on|dependenc(?:y|ies)|requires?|after|builds?\s+on|uses|needs|consumes|"
+                      r"imports?|reads)\b")
+
+
+def dependencies(modules):
+    """{module id: set(ids it depends on)} from lines like "Depends on: collector" or "uses Module 1's output".
+
+    Only lines with a dependency word count; a module is matched by its id, its name, its path or "Module N".
+    """
+    out = {m["id"]: set() for m in modules}
+    for m in modules:
+        for line in (m.get("section") or "").splitlines():
+            if not DEP_LINE.search(line):
+                continue
+            low = line.lower()
+            for i, o in enumerate(modules, 1):
+                if o["id"] == m["id"]:
+                    continue
+                hit = (re.search(rf"\b{re.escape(o['id'])}\b", low)
+                       or (len(o.get("name") or "") > 3 and o["name"].lower() in low)
+                       or (len((o.get("path") or "").strip("/")) > 2 and (o.get("path") or "").strip("/").lower() in low)
+                       or re.search(rf"\bmodule\s+{i}\b", low))
+                if hit:
+                    out[m["id"]].add(o["id"])
+    return out
