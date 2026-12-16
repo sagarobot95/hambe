@@ -102,8 +102,8 @@ def prompt(payload):
         for mid, info in mods.items():
             choices[mid] = (info["suggestion"]["builder"], info["suggestion"].get("model"))
     else:
-        pairs = re.findall(r"([a-z0-9_]+)\s*=\s*([^\s=]+(?:\s+(?:opus|sonnet|haiku|gemini-[\w.-]+|claude-[\w.-]+))?)",
-                           args.lower())
+        # "a=claude opus b=agy carbon high rest=local": each value runs until the next "name=".
+        pairs = re.findall(r"([a-z0-9_]+)\s*=\s*(.*?)(?=\s+[a-z0-9_]+\s*=|$)", args.lower().strip())
         rest = None
         for mid, val in pairs:
             if mid in ("rest", "others", "all"):

@@ -34,18 +34,34 @@ def question_text(mod, sugg):
     return f"Who builds module «{mod['id']}»{where}? Suggested: {sugg['builder']}, because {sugg['reason']}."
 
 
+def _opt(builder, model):
+    if builder == "local":
+        return "Local (Qwen)", "Built on this machine; nothing leaves it."
+    if builder == "claude":
+        return (f"Claude {model.capitalize()}" if model else "Claude",
+                "Claude Pro subscription (claude -p); this module's files are sent to Anthropic.")
+    pool = "Claude/GPT pool" if (model or "").startswith(("claude", "gpt")) else "Gemini pool"
+    return (f"agy · {model}" if model else "agy",
+            f"Antigravity, Google quota ({pool}); this module's files are sent to Google.")
+
+
 def options_for(sugg):
-    labels = {"local": ("Local (Qwen)", "Built on this machine; nothing leaves it."),
-              "claude": ("Claude", "Claude Pro subscription via claude -p (needs this module's files sent to Claude)."),
-              "agy": ("agy", "Antigravity (Gemini) subscription (needs this module's files sent to Google).")}
-    order = [sugg["builder"]] + [b for b in ("local", "claude", "agy") if b != sugg["builder"]]
-    out = []
-    for i, b in enumerate(order):
-        label, desc = labels[b]
-        if b != "local" and sugg.get("model") and i == 0:
-            desc += f" Model: {sugg['model']}."
+    """Up to 4 choices: the suggestion (exact model) first, then the strongest useful alternatives."""
+    rec = (sugg["builder"], sugg.get("model") if sugg["builder"] != "local" else None)
+    tier = sugg.get("tier", "balanced")
+    alt_claude = "opus" if (rec != ("claude", "opus") and (tier == "deep" or rec[0] == "claude")) else "sonnet"
+    agy_opt = (sugg.get("options") or {}).get("agy")
+    if rec[0] == "agy":   # offer the other agy family too (Gemini <-> Claude-on-agy)
+        agy_opt = "claude-opus-5-5-medium" if not (rec[1] or "").startswith("claude") else "gemini-4-hydrogen-medium"
+    cands = [rec, ("local", None), ("claude", alt_claude), ("agy", agy_opt or "gemini-4-hydrogen-medium")]
+    seen, out = set(), []
+    for i, (b, m) in enumerate(cands):
+        if (b, m) in seen:
+            continue
+        seen.add((b, m))
+        label, desc = _opt(b, m)
         out.append({"label": label + (" (Recommended)" if i == 0 else ""), "description": desc})
-    return out
+    return out[:4]
 
 
 def write_pending(project_dir, plan_path, phash, modules):
@@ -64,32 +80,39 @@ def read_pending():
     return p
 
 
+MODEL_RX = re.compile(r"\b(opus|sonnet|haiku|gemini-[\w.-]+|claude-[\w.-]+|gpt-[\w.-]+)\b")
+
+
 def parse_choice(answer, suggestion=None):
-    """'Claude (Recommended)' -> ('claude', model); 'agy gemini-4-carbon-high' -> ('agy', that model). None if unclear."""
+    """'Claude Opus' -> ('claude', 'opus'); 'agy · claude-opus-5-5-medium' -> ('agy', that model);
+    'Local (Qwen) (Recommended)' -> ('local', None). None if unclear."""
     a = (answer or "").strip().lower()
     if not a:
         return None
     if a in ("accept", "recommended", "ok", "yes") and suggestion:
         return suggestion["builder"], suggestion.get("model")
-    builder = None
-    for b, words in (("local", ("local", "qwen", "colibri")), ("claude", ("claude",)), ("agy", ("agy", "gemini", "antigravity"))):
-        if any(re.search(rf"\b{w}\b", a) for w in words):
-            builder = b
-            break
-    if builder is None:
+    if re.search(r"\b(agy|antigravity|gemini|gpt)\b", a):        # agy first: its labels contain "claude-..." too
+        builder = "agy"
+    elif re.search(r"\bclaude\b", a):
+        builder = "claude"
+    elif re.search(r"\b(local|qwen|colibri)\b", a):
+        builder = "local"
+    else:
         return None
-    model = None
-    m = re.search(r"\b(opus|sonnet|haiku|gemini-[\w.-]+|claude-[\w.-]+)\b", a)
-    if m and builder != "local":
-        model = m.group(1)
-        if builder == "agy" and model in ("opus", "sonnet", "haiku"):
-            model = f"claude-{model}-5-5-medium"
-        if builder == "claude" and model.startswith("gemini"):
-            model = None
-    elif builder != "local" and suggestion and suggestion.get("builder") == builder:
+    if builder == "local":
+        return "local", None
+    m = MODEL_RX.search(a)
+    model = m.group(1) if m else None
+    fam = re.search(r"\b(neon|carbon|hydrogen|orchestrator)\b(?:\s+(low|medium|high|xhigh))?", a)
+    if builder == "agy" and model is None and fam:
+        model = ("gemini-pro-orchestrator" if fam.group(1) == "orchestrator"
+                 else f"gemini-4-{fam.group(1)}-{fam.group(2) or ('high' if fam.group(1) == 'carbon' else 'medium')}")
+    if builder == "agy" and model in ("opus", "sonnet", "haiku"):
+        model = f"claude-{model}-5-5-medium"
+    if builder == "claude" and model and not model in ("opus", "sonnet", "haiku"):
+        model = next((x for x in ("opus", "sonnet", "haiku") if x in model), None)
+    if model is None and suggestion and suggestion.get("builder") == builder:
         model = suggestion.get("model")
-    if builder == "agy" and m is None and "gemini" in a and model is None:
-        model = (suggestion or {}).get("model") if (suggestion or {}).get("builder") == "agy" else None
     return builder, model
 
 

@@ -72,7 +72,10 @@ def resolve(project_dir, module_id, via=None):
         raise BuildError(f"module '{module_id}' is assigned to {assigned}; switching it to {builder} sends its files "
                          f"to the cloud, which needs your message to start with /delulu (or change it via /implement).")
     model = entry.get("model") if builder == assigned else None
-    model = model or config("models").get("build", {}).get(builder) or {"claude": "sonnet", "agy": "gemini-4-carbon-medium"}[builder]
+    if not model:
+        import modelpick
+        entry_pick, _why = modelpick.pick(builder, "balanced")
+        model = entry_pick["model"] if entry_pick else {"claude": "sonnet", "agy": "claude-sonnet-5-5-medium"}[builder]
     return builder, model, entry, reason
 
 

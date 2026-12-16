@@ -370,6 +370,35 @@ to `~` → EROFS; Write to `~/hambe/delegate` → denied by permission rules; `c
 Limits: `pip install --user`, `apt` and anything writing outside the project fail inside (use a venv in the
 project, or run those outside).
 
+### 3.5f Learning from history (Phase 6, built)
+`delegate/stats.py`, read-only over Hambe's records, no model calls.
+- **Builder track record:** each build in a project's history is scored by what came next for that module: the
+  first `run_check` result, or the user's `/verdict <module> pass|fail [why]` (which wins). Grouped by topic,
+  each build counted once. Every `/implement` suggestion shows it ("history on gnome: claude 1/1, local 1/4
+  passed first time"). It **replaces** the rule's choice only when there are ≥3 outcomes and another builder is
+  clearly better (≥60% and ≥34 points ahead). The confidentiality rule is never overridden.
+- **Model choice:** `delegate` / `web_search` keep the configured default unless it is measurably unreliable
+  (≥3 calls, <70% ok) and a tried alternative is reliable (≥90%); then the fastest reliable one is used.
+- `/report` (tool `hambe_report`): pass rates per topic and builder; per model calls, ok%, median time, tokens.
+- Backfill: the 7 build outcomes verified by review during the Phase 3 live test are in the `hambe-test`
+  history, marked `"backfilled": true` with their source.
+
+### 3.5g Model choice (built 2026-12-16)
+Every cloud model Hambe may use is in `config/models.json` → `catalog` (builder, model, tier light/balanced/deep,
+quota pool). Claude Pro: Haiku / Sonnet / Opus. agy (Google quota): Gemini Hydrogen, Neon, Carbon, Orchestrator,
+and Claude Sonnet/Opus on agy's Claude pool.
+- **Laya** answers a `tier` question per task (plus complexity); the rules' hard/small signals also count.
+- `modelpick.pick` takes the catalog models at that tier, skips a pool whose bar is ≥70%, then prefers the fastest
+  measured (`bin/hambe-bench` + real calls), then the lower effort level.
+- `/implement` offers exact models (e.g. *Claude Opus (Recommended)*, *Local*, *Claude Sonnet*, *agy · claude-opus-5-5-medium*);
+  *Other* / `/assign` accept `claude opus`, `agy carbon`, `agy hydrogen low`, `agy opus`, or a full model id.
+- MCP tool `pick_model` recommends a model for any delegation; `delegate` uses it when no model is given.
+- `bin/hambe-bench`: same two coding tasks (easy, hard) for each model, tests run in a no-network sandbox.
+  2026-12-16: all 8 passed both; fastest on hard: agy Claude Sonnet 8.8 s, Claude Sonnet 12.4 s, Claude Opus 17.0 s,
+  Hydrogen 27.5 s, agy Opus 28.1 s, Neon 66 s, Orchestrator 151 s, Carbon 201 s.
+- agy runner fix: `--disable-slash-commands` made agy ignore `--mode plan` (not read-only!). Removed; prompts that
+  start with "/" are prefixed instead, and delegations tell the model not to use tools.
+
 ### 3.5 Usage log
 SQLite at `~/.local/state/hambe/usage.db`. Fields: `ts, provider, model, kind, complexity,
 tokens_in, tokens_out, cost, latency_s, ok, escalated`. The policy (step 4) and the widget read it.
@@ -449,7 +478,7 @@ hambe/
 | 3 ✅ | Laya router + policy + `/implement` / `/assign` / `/build` + worktrees + project memory + lessons + real checks | Done 2026-12-16, 83 tests. Live end-to-end on `~/hambe-test` (Phase 5 plan): /implement dialog → hambe.yaml from user answers; collector/start_at/tests local, gnome_shell on Claude Sonnet (first cloud build, 37.6 s). start_at rounds: 1 repeated old bugs, 2 (lessons) new list-parsing bug, 3 (lessons #7–8 + real checks) correct and proven. |
 | 4 ✅ | Gemini `web_search` tool | Done 2026-12-16 live: without /delulu Hambe answered locally and said so; with /delulu, agy-Gemini searched and answered with sources, no approval prompt. |
 | 5 ✅ | `hambe-usaged` + GNOME extension | Bars visible after a reboot with no terminal open |
-| 6 | Learning from history | Model choice uses the measured cost and latency per `kind` |
+| 6 ✅ | Learning from history | Done 2026-12-16, 92 tests: builder track record per topic (scored by real checks and `/verdict`) shown in every suggestion and overriding rules once ≥3 outcomes clearly disagree; delegate/web_search model kept unless measurably unreliable; `/report`. History backfilled with the 7 verified Phase 3 outcomes. |
 | 7 🧪 | **Experiment: snapcompact image context** (`@oh-my-pi/snapcompact`, MIT, Bun ≥ 1.4.4): render *large, background* context (project memory, task history, long docs) into PNG frames for **cloud** readers; the `.md` stays the source of truth, PNGs are a cache keyed by content hash. **Not** for Qwen (local, no quota to save, unverified reading), **not** for exact artifacts (plans, code, versions, paths), which stay text. The scanner runs on the source text before rendering. Pin the version (290 releases in 6 months). | An A/B on real Hambe context: recall of facts (numbers and paths especially) and quota tokens per call (`usage` fields) vs. plain text, for agy-Gemini and Claude. Adopt per provider only if recall holds and tokens drop meaningfully. |
 
 ## 7. Risks and open questions

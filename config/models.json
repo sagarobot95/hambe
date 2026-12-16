@@ -1,5 +1,5 @@
 {
-  "_doc": "Default models per provider. Phase 3's router will choose per task; these are the fallbacks. agy model IDs come from `agy models`. 'build' = default model per builder for /implement suggestions and /build.",
+  "_doc": "Models Hambe may use. 'catalog' lists every cloud model per builder with its tier (light/balanced/deep) and quota pool; Laya picks the tier for a task, measured speed (bin/hambe-bench, real calls) and quota pick the model. Add new agy models (e.g. GPT, if `agy models` lists them) with pool agy-claude.",
   "defaults": {
     "claude": "sonnet",
     "agy": "gemini-4-neon-low",
@@ -9,5 +9,82 @@
     "claude": "sonnet",
     "agy": "gemini-4-carbon-medium",
     "agy_ui": "gemini-4-neon-medium"
-  }
+  },
+  "catalog": [
+    {
+      "builder": "claude",
+      "model": "haiku",
+      "tier": "light",
+      "pool": "claude",
+      "label": "Claude Haiku"
+    },
+    {
+      "builder": "claude",
+      "model": "sonnet",
+      "tier": "balanced",
+      "pool": "claude",
+      "label": "Claude Sonnet"
+    },
+    {
+      "builder": "claude",
+      "model": "opus",
+      "tier": "deep",
+      "pool": "claude",
+      "label": "Claude Opus"
+    },
+    {
+      "builder": "agy",
+      "model": "gemini-4-hydrogen-low",
+      "tier": "light",
+      "pool": "agy-gemini"
+    },
+    {
+      "builder": "agy",
+      "model": "gemini-4-hydrogen-medium",
+      "tier": "balanced",
+      "pool": "agy-gemini"
+    },
+    {
+      "builder": "agy",
+      "model": "gemini-4-neon-medium",
+      "tier": "balanced",
+      "pool": "agy-gemini"
+    },
+    {
+      "builder": "agy",
+      "model": "gemini-4-carbon-high",
+      "tier": "deep",
+      "pool": "agy-gemini"
+    },
+    {
+      "builder": "agy",
+      "model": "gemini-pro-orchestrator",
+      "tier": "deep",
+      "pool": "agy-gemini"
+    },
+    {
+      "builder": "agy",
+      "model": "claude-sonnet-5-5-low",
+      "tier": "light",
+      "pool": "agy-claude"
+    },
+    {
+      "builder": "agy",
+      "model": "claude-sonnet-5-5-medium",
+      "tier": "balanced",
+      "pool": "agy-claude"
+    },
+    {
+      "builder": "agy",
+      "model": "claude-opus-5-5-medium",
+      "tier": "deep",
+      "pool": "agy-claude"
+    },
+    {
+      "builder": "agy",
+      "model": "claude-opus-5-5-high",
+      "tier": "deep",
+      "pool": "agy-claude"
+    }
+  ]
 }

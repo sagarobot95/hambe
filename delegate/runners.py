@@ -67,9 +67,20 @@ def run_claude(prompt, model="sonnet", cwd=".", system=None, json_schema=None, a
     }
 
 
-def run_agy(prompt, model="gemini-4-neon-low", cwd=".", mode="plan", json_schema=None, timeout=900):
+NO_TOOLS = ("Answer directly from your own knowledge and the text below. Do not use any tools, do not run "
+            "commands, do not create or edit files.\n\n")
+
+
+def run_agy(prompt, model="gemini-4-neon-low", cwd=".", mode="plan", json_schema=None, timeout=900, no_tools=True):
     """agy print mode. mode=plan is read-only; accept-edits lets it change files inside cwd (module builds)."""
-    cmd = ["agy", "--model", model, "--mode", mode, "--output-format", "json", "--disable-slash-commands"]
+    # No --disable-slash-commands: agy ignores --mode plan when it is set ("--mode plan has no effect while slash
+    # command expansion is disabled"), so plan mode would silently not be read-only. Instead, never let a prompt
+    # start with "/" (that is what would be expanded as a slash command).
+    if prompt.lstrip().startswith("/"):
+        prompt = "Task: " + prompt.lstrip()
+    if no_tools:   # in plan mode a denied tool call can end the turn with no output
+        prompt = NO_TOOLS + prompt
+    cmd = ["agy", "--model", model, "--mode", mode, "--output-format", "json"]
     if json_schema:
         cmd += ["--json-schema", json.dumps(json_schema)]
     cmd += [f"-p={prompt}"]
@@ -83,6 +94,8 @@ def run_agy(prompt, model="gemini-4-neon-low", cwd=".", mode="plan", json_schema
     u = d.get("usage") or {}
     ok = d.get("status") == "SUCCESS"
     text = d.get("response") or ""
+    if json_schema and d.get("structured_output") is not None:   # the clean, schema-checked answer
+        text = json.dumps(d["structured_output"])
     error = "" if ok else (d.get("error") or text or d.get("status") or "error")
     if not isinstance(error, str):
         error = json.dumps(error)
@@ -91,6 +104,7 @@ def run_agy(prompt, model="gemini-4-neon-low", cwd=".", mode="plan", json_schema
         "usage": {"tokens_in": u.get("input_tokens", 0), "tokens_out": u.get("output_tokens", 0),
                   "tokens_cache_read": u.get("cache_read_tokens", 0), "tokens_cache_write": 0,
                   "tokens_thinking": u.get("thinking_tokens", 0), "notional_cost": 0.0},
+        "warnings": err.strip()[:300],
         "latency_s": dt, "raw": {"status": d.get("status"), "num_turns": d.get("num_turns"),
                                  "conversation_id": d.get("conversation_id")},
     }

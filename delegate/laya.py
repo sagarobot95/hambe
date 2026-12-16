@@ -23,6 +23,12 @@ MODULE_QUESTIONS = {
                           "ui": "user interface, web front end, visuals",
                           "glue": "configuration, scripts, wiring, boilerplate",
                           "docs": "documentation or tests only"}},
+    "tier": {"type": "choice",
+             "instructions": "How much reasoning does this task need from the model that does it?",
+             "criteria": {"light": "routine or boilerplate work, short and well specified; speed matters most",
+                          "balanced": "a normal module or task with some design decisions and edge cases",
+                          "deep": "hard algorithms, tricky correctness, architecture, concurrency or subtle math "
+                                  "where a stronger model clearly pays off"}},
     "needs_current_info": {"type": "noul", "instructions": "Does building this need up-to-date knowledge of a "
                                                           "fast-changing external API or release?"},
 }

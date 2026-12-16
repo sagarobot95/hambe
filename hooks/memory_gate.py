@@ -7,6 +7,7 @@
   /lessons remove 3              retire an approved lesson
   /lesson <text>                 add an approved lesson directly (topics detected from the text)
   /note <text>                   add a note to this project's memory (local only, never sent to the cloud)
+  /verdict <module> pass|fail [why]   your judgement of the module's latest build (counts in the track record)
 """
 import json
 import os
@@ -30,9 +31,18 @@ def main():
         return 0
     p = (payload.get("prompt") or "").strip()
     p = re.sub(r"^/hambe:", "/", p)
-    if not p.startswith(("/lessons", "/lesson ", "/note ")):
+    if not p.startswith(("/lessons", "/lesson ", "/note ", "/verdict")):
         return 0
     cwd = payload.get("cwd") or os.getcwd()
+    if p.startswith("/verdict"):
+        m = re.match(r"/verdict\s+([a-z0-9_]+)\s+(pass|ok|good|fail|bad)\b\s*(.*)", p, re.I)
+        if not m:
+            print("[hambe] Usage: /verdict <module> pass|fail [why]")
+            return 0
+        ok = m.group(2).lower() in ("pass", "ok", "good")
+        memory.record(cwd, "verdict", module=m.group(1), ok=ok, why=m.group(3)[:300])
+        print(f"[hambe] Recorded your verdict: {m.group(1)} {'PASS' if ok else 'FAIL'}. It counts in the track record (/report).")
+        return 0
     if p.startswith("/note "):
         path = memory.add_note(cwd, p[6:])
         print(f"[hambe] Note saved to this project's memory ({path.parent.name}).")

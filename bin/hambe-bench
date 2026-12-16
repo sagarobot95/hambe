@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""hambe-bench: measure the delegate models on the same coding tasks (quality, time, tokens).
+
+    hambe-bench                 # default candidates, both tasks
+    hambe-bench --models claude:opus agy:gemini-4-carbon-medium --tasks easy
+
+Each model returns code as JSON (no tools). The code runs against hidden tests in a bubblewrap sandbox with no
+network. Results go to ~/.local/state/hambe/bench.json (used by the model picker) and to usage.db (kind=bench).
+Uses subscription quota (Claude Pro, Google/agy), never pay-per-use API.
+"""
+import argparse
+import concurrent.futures as cf
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+HAMBE = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(HAMBE / "delegate"))
+import runners  # noqa: E402
+import usage  # noqa: E402
+from common import STATE, write_json  # noqa: E402
+
+BENCH_FILE = STATE / "bench.json"
+DEFAULT = ["claude:sonnet", "claude:opus", "agy:gemini-4-neon-medium", "agy:gemini-4-carbon-medium",
+           "agy:gemini-4-hydrogen-medium", "agy:gemini-pro-orchestrator", "agy:claude-sonnet-5-5-medium",
+           "agy:claude-opus-5-5-medium"]
+SCHEMA = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}
+SYSTEM = "You write correct, complete Python 3 code. Return JSON {\"code\": \"...\"} only."
+
+TASKS = {
+    "easy": {
+        "prompt": "Write a Python function parse_duration(s: str) -> int that converts durations like '1h30m', "
+                  "'45s', '2h', '10m5s', '1h0m1s' to seconds. Units h, m, s, each at most once, in that order, "
+                  "each with a non-negative integer. Raise ValueError for '', '5', '5x', 'h', '1m1h', '1h1h', "
+                  "' 1h', '-1s'. Stdlib only. Return only the module code.",
+        "tests": r'''
+from solution import parse_duration
+ok = {"1h30m": 5400, "45s": 45, "2h": 7200, "10m5s": 605, "1h0m1s": 3601, "0s": 0}
+for k, v in ok.items():
+    assert parse_duration(k) == v, (k, parse_duration(k))
+for bad in ["", "5", "5x", "h", "1m1h", "1h1h", " 1h", "-1s", "1.5h", "1hm"]:
+    try:
+        parse_duration(bad)
+    except ValueError:
+        continue
+    raise AssertionError(f"no ValueError for {bad!r}")
+print("PASS")
+'''},
+    "hard": {
+        "prompt": "Write a Python function apply_patch(text: str, patch: str) -> str applying a simplified unified "
+                  "diff. The patch has one or more hunks, each starting with a line '@@ -a,b +c,d @@' (1-based start "
+                  "line a and line count b in the OLD text; c,d for the new text; ',b' or ',d' may be omitted meaning "
+                  "1; b may be 0 for pure insertion, in which case a is the line AFTER which to insert, 0 = at the "
+                  "top). Hunk body lines start with ' ' (context), '-' (remove), '+' (add). Hunks are in order and "
+                  "refer to OLD line numbers. Verify context and removed lines match exactly, else raise ValueError. "
+                  "Verify the hunk's line counts match its body, else raise ValueError. Lines are split with "
+                  "text.split('\\n') and joined with '\\n' (a trailing '\\n' in text yields a final empty line that "
+                  "must be preserved). Ignore patch lines before the first hunk (e.g. '--- a/x', '+++ b/x'). "
+                  "Stdlib only. Return only the module code.",
+        "tests": r'''
+from solution import apply_patch
+t = "a\nb\nc\nd\ne\n"
+p = "--- a/f\n+++ b/f\n@@ -2,3 +2,3 @@\n b\n-c\n+C\n d"
+assert apply_patch(t, p) == "a\nb\nC\nd\ne\n", repr(apply_patch(t, p))
+assert apply_patch("x\ny", "@@ -0,0 +1 @@\n+top") == "top\nx\ny"
+assert apply_patch("x\ny", "@@ -2,0 +3 @@\n+end") == "x\ny\nend"
+two = "@@ -1 +1 @@\n-a\n+A\n@@ -5 +5,2 @@\n-e\n+E\n+F"
+assert apply_patch(t, two) == "A\nb\nc\nd\nE\nF\n", repr(apply_patch(t, two))
+assert apply_patch("1\n2\n3", "@@ -2 +1,0 @@\n-2") == "1\n3"
+for bad in ["@@ -2,1 +2,1 @@\n-X\n+Y", "@@ -1,2 +1,2 @@\n a\n-b", "@@ -1,1 +1,1 @@\n-a\n+A\n+B"]:
+    try:
+        apply_patch(t, bad)
+    except ValueError:
+        continue
+    raise AssertionError(f"no ValueError for {bad!r}")
+print("PASS")
+'''},
+}
+
+
+def extract_code(text):
+    """The model's code from {"code": ...}, tolerating code fences or text around the JSON."""
+    import re
+    t = (text or "").strip()
+    for cand in (t, re.sub(r"^```(?:json)?\s*|\s*```$", "", t)):
+        try:
+            code = json.loads(cand)["code"]
+            try:   # some models wrap the JSON twice: {"code": "{\"code\": ...}"}
+                inner = json.loads(code)
+                if isinstance(inner, dict) and isinstance(inner.get("code"), str):
+                    return inner["code"]
+            except ValueError:
+                pass
+            return code
+        except (ValueError, KeyError, TypeError):
+            pass
+    m = re.search(r"\{\s*\"code\"\s*:.*\}", t, re.S)
+    if m:
+        try:
+            return json.loads(m.group(0))["code"]
+        except (ValueError, KeyError):
+            pass
+    m = re.search(r"```(?:python)?\n(.*?)```", t, re.S)   # plain code block as a last resort
+    return m.group(1) if m else None
+
+
+def evaluate(code, tests):
+    d = Path(tempfile.mkdtemp(prefix="hambe-bench-"))
+    (d / "solution.py").write_text(code)
+    (d / "test_it.py").write_text(tests)
+    cmd = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp",
+           "--bind", str(d), str(d), "--unshare-net", "--unshare-pid", "--die-with-parent", "--chdir", str(d),
+           sys.executable, "-E", "-s", "test_it.py"]
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+    except subprocess.TimeoutExpired:
+        return False, "timeout"
+    return "PASS" in p.stdout, (p.stdout + p.stderr).strip().splitlines()[-1][:200] if (p.stdout + p.stderr).strip() else ""
+
+
+def run_one(spec, task):
+    provider, model = spec.split(":", 1)
+    t = TASKS[task]
+    if provider == "claude":
+        res = runners.run_claude(t["prompt"], model=model, cwd=tempfile.mkdtemp(), system=SYSTEM, json_schema=SCHEMA,
+                                 timeout=600)
+    else:
+        res = runners.run_agy(SYSTEM + "\n\n" + t["prompt"], model=model, cwd=tempfile.mkdtemp(), mode="plan",
+                              json_schema=SCHEMA, timeout=600)
+    u = res.get("usage") or {}
+    usage.log_call(task_id=None, step=f"bench-{task}", provider=provider, model=model, kind="bench", ok=int(res["ok"]),
+                   error=res.get("error"), latency_s=round(res.get("latency_s", 0), 2), **u)
+    passed, detail = False, res.get("error", "")[:200]
+    if res["ok"]:
+        code = extract_code(res["text"])
+        if code:
+            passed, detail = evaluate(code, t["tests"])
+        else:
+            detail = f"bad output: {res['text'][:120]!r}"
+    return {"model": spec, "task": task, "passed": passed, "latency_s": round(res.get("latency_s", 0), 1),
+            "tokens_in": u.get("tokens_in", 0) + u.get("tokens_cache_read", 0) + u.get("tokens_cache_write", 0),
+            "tokens_out": u.get("tokens_out", 0), "quota_hit": res.get("quota_hit"), "detail": detail,
+            "raw": res.get("text", "")}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--models", nargs="*", default=DEFAULT)
+    ap.add_argument("--tasks", nargs="*", default=list(TASKS))
+    ap.add_argument("--workers", type=int, default=4)
+    a = ap.parse_args()
+    jobs = [(m, t) for m in a.models for t in a.tasks]
+    results = []
+    with cf.ThreadPoolExecutor(a.workers) as ex:
+        for r in ex.map(lambda j: run_one(*j), jobs):
+            results.append(r)
+            print(f"{'PASS' if r['passed'] else 'FAIL':4} {r['task']:4} {r['model']:36} {r['latency_s']:6.1f}s "
+                  f"in/out {r['tokens_in']}/{r['tokens_out']}  {'' if r['passed'] else r['detail']}", flush=True)
+    old = json.loads(BENCH_FILE.read_text()) if BENCH_FILE.exists() else {"runs": []}
+    old["runs"].append({"ts": time.strftime("%Y-%m-%dT%H:%M:%S"), "results": results})
+    write_json(BENCH_FILE, old)
+    print(f"\nsaved to {BENCH_FILE}")
+
+
+if __name__ == "__main__":
+    main()

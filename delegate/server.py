@@ -18,10 +18,12 @@ import builder  # noqa: E402
 import checks_auto  # noqa: E402
 import laya  # noqa: E402
 import memory  # noqa: E402
+import modelpick  # noqa: E402
 import plan as planlib  # noqa: E402
 import policy  # noqa: E402
 import project  # noqa: E402
 import runners  # noqa: E402
+import stats  # noqa: E402
 import usage  # noqa: E402
 import workspace  # noqa: E402
 from common import active_grant, config, public_project  # noqa: E402
@@ -153,6 +155,22 @@ TOOLS = [
             "target": {"type": "string", "description": "extension directory or script path"},
             "then": {"type": "array", "items": {"type": "string"}}}, "required": ["kind", "target"]},
     },
+    {
+        "name": "hambe_report",
+        "description": "Hambe's track record: each builder's first-time pass rate per topic (from real checks and "
+                       "the user's /verdict) and each model's success rate, speed and tokens per kind of task.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "pick_model",
+        "description": "Recommend the best and most efficient cloud model for a task before delegating: Laya judges "
+                       "how much reasoning it needs (light/balanced/deep); measured speed (hambe-bench, real calls) "
+                       "and current quota pick the model. Returns provider, model and why. Local only; no /delulu.",
+        "inputSchema": {"type": "object", "properties": {
+            "task": {"type": "string", "description": "a short description of the subtask"},
+            "provider": {"type": "string", "enum": ["claude", "agy"], "description": "omit to consider both"}},
+            "required": ["task"]},
+    },
 ]
 
 
@@ -222,7 +240,11 @@ def tool_task_start(a):
 
 def tool_delegate(a):
     provider = a["provider"]
-    model = a.get("model") or config("models").get("defaults", {}).get(provider) or DEFAULTS[provider]
+    model = a.get("model")
+    if not model:
+        entry, _why = _pick_for(a["prompt"], provider)
+        model = entry["model"] if entry else (config("models").get("defaults", {}).get(provider) or DEFAULTS[provider])
+        model, _note = stats.best_model(provider, "delegate", model)
     files = _read_files(a.get("context_files"))
     gate([("prompt", a["prompt"])] + files, _pool(provider, model))
     prompt = a["prompt"]
@@ -238,14 +260,17 @@ def tool_delegate(a):
 
 
 def tool_web_search(a):
-    model = a.get("model") or config("models").get("defaults", {}).get("web_search") or DEFAULTS["web_search"]
+    model = a.get("model")
+    if not model:
+        model, _note = stats.best_model("agy", "web_search",
+                                        config("models").get("defaults", {}).get("web_search") or DEFAULTS["web_search"])
     gate([("query", a["query"])], _pool("agy", model))
     prompt = ("Search the web and answer the question below. Use current sources; prefer official docs, release "
               "pages and primary sources. Return the answer, key findings and the source URLs you used.\n\n"
               f"Question: {a['query']}")
     cwd = runners.scratch_dir((workspace.task_dir(a["task_id"]) if a.get("task_id") else Path(os.environ.get(
         "TMPDIR", "/tmp")) / "hambe-scratch") / "cwd")
-    res = runners.run_agy(prompt, model=model, cwd=cwd, mode="plan", json_schema=SEARCH_SCHEMA)
+    res = runners.run_agy(prompt, model=model, cwd=cwd, mode="plan", json_schema=SEARCH_SCHEMA, no_tools=False)
     return _finish("agy", model, "web_search", prompt, res, a.get("task_id"), "search")
 
 
@@ -323,7 +348,8 @@ def tool_build_module(a):
     if b == "local":
         data = project.load(proj)
         sec = next((m["section"] for m in planlib.parse_modules(Path(data["plan"]).read_text()) if m["id"] == mid), "")
-        memory.record(proj, "build", module=mid, builder="local", model=None, ok=None, worktree=str(wt))
+        memory.record(proj, "build", module=mid, builder="local", model=None, ok=None, worktree=str(wt),
+                      path=entry.get("path"), topics=memory.topics_of(" ".join([mid, entry.get("path") or "", sec])))
         extra = memory.brief(" ".join([mid, entry.get("path") or "", sec]))
         pnotes = memory.notes(proj)
         sec += ("\n\n" + extra if extra else "") + (f"\n\n## Project notes (from the user)\n{pnotes}" if pnotes else "")
@@ -351,9 +377,11 @@ def tool_build_module(a):
     else:
         res = runners.run_agy(builder.BUILD_SYSTEM + "\n\n" + prompt, model=model, cwd=cwd, mode="plan",
                               json_schema=builder.FILES_SCHEMA, timeout=1800)
+    btopics = memory.topics_of(" ".join([mid, entry.get("path") or "", prompt[:20000]]))
     head, is_err = _finish(b, model, "build", prompt, res, a.get("task_id"), f"build-{mid}")
     if is_err:
-        memory.record(proj, "build", module=mid, builder=b, model=model, ok=False, error=(res.get("error") or "")[:200])
+        memory.record(proj, "build", module=mid, builder=b, model=model, ok=False, error=(res.get("error") or "")[:200],
+                      path=entry.get("path"), topics=btopics)
         return head + f"\nFallback: build it locally with build_module(module='{mid}', via='local').", True
     try:
         d = builder.parse_files_json(res["text"])
@@ -361,7 +389,7 @@ def tool_build_module(a):
         return f"{head.splitlines()[0]}\nCould not read the builder's output: {e}", True
     written, rejected = builder.apply_files(wt, entry.get("path"), d["files"])
     memory.record(proj, "build", module=mid, builder=b, model=model, ok=True, files=written, rejected=rejected,
-                  latency_s=round(res.get("latency_s", 0), 1))
+                  latency_s=round(res.get("latency_s", 0), 1), path=entry.get("path"), topics=btopics)
     stat = builder._git(wt, "status", "--short", check=False)
     return (f"{head.splitlines()[0]}\nBuilt «{mid}» with {b}/{model} ({reason}).\nWorktree: {wt} (branch {branch})\n"
             f"Wrote {len(written)} file(s): {', '.join(written) or 'none'}\n"
@@ -401,17 +429,45 @@ def tool_run_check(a):
     try:
         top = builder._git(t if t.is_dir() else t.parent, "rev-parse", "--show-toplevel", check=False)
         if top:
-            memory.record(top, "check", kind=a["kind"], target=str(t), ok=verdict, summary=text.splitlines()[0][:160])
+            main = memory._main_root(Path(top))
+            mod = Path(top).name[len(main.name) + 1:] if Path(top) != main else None
+            memory.record(top, "check", kind=a["kind"], target=str(t), ok=verdict, module=mod,
+                          summary=text.splitlines()[0][:160])
     except Exception:  # noqa: BLE001
         pass
     return text, not verdict
+
+
+def tool_hambe_report(_a):
+    return stats.report(), False
+
+
+def _pick_for(task, provider=None):
+    la = laya.decide(task[:800], questions=modelpick.TIER_QUESTION | {"complexity": laya.MODULE_QUESTIONS["complexity"]})
+    tier, tier_why = modelpick.tier_for(la)
+    bars = _usage_bars()
+    if provider:
+        e, why = modelpick.pick(provider, tier, bars)
+        return e, f"{tier_why}; {why}"
+    opts = [(p,) + modelpick.pick(p, tier, bars) for p in ("agy", "claude")]
+    speed = modelpick._speed()
+    p, e, why = min((o for o in opts if o[1]), key=lambda o: speed.get(o[1]["model"], 1e6))
+    return e, f"{tier_why}; {why}"
+
+
+def tool_pick_model(a):
+    e, why = _pick_for(a["task"], a.get("provider"))
+    if not e:
+        raise Refused("no model available for that provider")
+    return json.dumps({"provider": e["builder"], "model": e["model"], "pool": e["pool"], "tier": e["tier"],
+                       "why": why}, indent=1), False
 
 
 HANDLERS = {"hambe_status": tool_hambe_status, "task_start": tool_task_start, "delegate": tool_delegate,
             "web_search": tool_web_search, "task_summary": tool_task_summary,
             "implement_analyze": tool_implement_analyze, "project_assignments": tool_project_assignments,
             "plan_checks": tool_plan_checks, "build_module": tool_build_module,
-            "run_check": tool_run_check, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
+            "run_check": tool_run_check, "pick_model": tool_pick_model, "hambe_report": tool_hambe_report, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
 
 
 def handle(msg):

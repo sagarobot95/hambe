@@ -5,6 +5,9 @@ The user always makes the final choice; this only proposes.
 """
 import re
 
+import memory
+import modelpick
+import stats
 from common import config
 
 BUILDERS = ("local", "claude", "agy")
@@ -44,7 +47,7 @@ def _near_limit(pool, usage):
     return any((b or {}).get("used", 0) >= 0.9 for b in bars.values())
 
 
-def suggest(module, laya_answers=None, usage=None):
+def suggest(module, laya_answers=None, usage=None, history_rows=None):
     text = " ".join(str(module.get(k, "")) for k in ("name", "summary", "path"))
     m = _models()
     signals = []
@@ -84,11 +87,31 @@ def suggest(module, laya_answers=None, usage=None):
     order = [choice] + [c for c in (("local", None, "fallback"), ("claude", m["claude"], "alternative"),
                                     ("agy", m["agy"], "alternative")) if c[0] != choice[0]]
     reason_extra = ""
-    if order[0][0] != "local" and _near_limit(_pool(order[0][0], order[0][1] or ""), usage):
+    first = order[0][0]
+    if first != "local" and (_near_limit("claude", usage) if first == "claude"
+                             else _near_limit("agy-gemini", usage) and _near_limit("agy-claude", usage)):
         reason_extra = f" ({order[0][0]} is near its usage limit, so suggesting the next option)"
         order = order[1:] + order[:1]
-    b, model, why = order[0]
+    topics = memory.topics_of(" ".join(str(module.get(k, "")) for k in ("name", "path", "summary", "section")))
+    learned, hist_note = stats.learned_choice([t for t in topics if t not in ("testing", "git")] or topics,
+                                              order[0][0], rows=history_rows)
+    if learned:
+        pick = next(o for o in order if o[0] == learned)
+        order = [(pick[0], pick[1], f"learned from history (rules said {order[0][0]})")] + \
+                [o for o in order if o[0] != learned]
+        signals.append("learned")
+    b, _model, why = order[0]
+    # The concrete model: Laya's judgement of the task (tier) + measured speed + quota (modelpick).
+    tier, tier_why = modelpick.tier_for(laya_answers, signals)
+    family = "gemini" if (ui or current) else None
+    models = {bb: modelpick.pick(bb, tier, usage, family if bb == "agy" else None) for bb in ("claude", "agy")}
+    model = models[b][0]["model"] if b in models and models[b][0] else None
+    if b != "local":
+        why += f"; {models[b][0]['model']}: {models[b][1]}"
+    if hist_note:
+        why += f"; {hist_note}"
     if laya_answers:
         why += f"; Laya: kind={kind} ({kind_conf:.2f})" + (f", complexity={cx:.2f}" if cx is not None else "")
-    return {"builder": b, "model": model, "reason": why + reason_extra,
-            "alternatives": [o[0] for o in order[1:]], "signals": signals}
+    return {"builder": b, "model": model, "tier": tier, "tier_reason": tier_why,
+            "options": {bb: (e["model"] if e else None) for bb, (e, _w) in models.items()},
+            "reason": why + reason_extra, "alternatives": [o[0] for o in order[1:]], "signals": signals}

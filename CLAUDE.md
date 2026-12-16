@@ -38,3 +38,6 @@ delegate on purpose.
    (GNOME extensions load in a throwaway headless GNOME Shell; install scripts run in a sandbox with stub
    commands) and show the verdict. A module whose required check FAILED is never merged. Words-in-a-file
    checks ("extension.js contains enable") are not evidence that something works.
+
+9. **Track record.** After the user reviews a build, suggest they record it with `/verdict <module> pass|fail
+   [why]`. Never record verdicts yourself; never describe the history as stronger than `/report` shows.
