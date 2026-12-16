@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""hambe-doctor: refuse to run Hambe unless every model path is local or a flat-rate subscription.
+
+Exit 0 = safe, 1 = a zero-API-cost rule is broken (Hambe must not start), 2 = colibri not reachable.
+Stdlib only. Never prints secret values, only names and booleans.
+"""
+import json
+import os
+import sys
+import urllib.request
+from pathlib import Path
+
+HOME = Path.home()
+HAMBE = Path(__file__).resolve().parent.parent
+COLIBRI_URL = os.environ.get("HAMBE_COLIBRI_URL", "http://127.0.0.1:8000")
+
+# Any of these switches a CLI to pay-per-use billing.
+FORBIDDEN_ENV = [
+    "ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+    "AWS_BEARER_TOKEN_BEDROCK", "GEMINI_API_KEY", "GOOGLE_API_KEY", "GOOGLE_GENAI_USE_VERTEXAI",
+    "GOOGLE_CLOUD_PROJECT", "GOOGLE_APPLICATION_CREDENTIALS", "OPENAI_API_KEY",
+]
+
+problems, warnings, ok = [], [], []
+
+
+def check_env():
+    bad = [k for k in FORBIDDEN_ENV if os.environ.get(k)]
+    if bad:
+        problems.append(f"API-billing environment variables are set: {', '.join(bad)}")
+    else:
+        ok.append("no API-billing environment variables")
+
+
+def check_claude():
+    try:
+        d = json.loads((HOME / ".claude.json").read_text())
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"cannot read ~/.claude.json ({e.__class__.__name__}); log in with `claude` first")
+        return
+    oa = d.get("oauthAccount") or {}
+    if d.get("primaryApiKey"):
+        problems.append("Claude Code has an API key stored (primaryApiKey); run `claude /logout` and log in with your subscription")
+    if not oa:
+        problems.append("Claude Code is not logged in with a subscription account")
+    elif oa.get("billingType") not in ("stripe_subscription", "apple_subscription", "google_play_subscription"):
+        problems.append(f"Claude billingType is {oa.get('billingType')!r}, not a subscription")
+    if oa.get("hasExtraUsageEnabled"):
+        problems.append("Claude extra usage is ENABLED: turn it off in claude.ai settings")
+    try:
+        s = json.loads((HOME / ".claude" / "settings.json").read_text())
+    except Exception:  # noqa: BLE001
+        s = {}
+    if s.get("apiKeyHelper"):
+        problems.append("~/.claude/settings.json sets apiKeyHelper")
+    bad_env = [k for k in (s.get("env") or {}) if k in FORBIDDEN_ENV]
+    if bad_env:
+        problems.append(f"~/.claude/settings.json env sets {', '.join(bad_env)}")
+    if not any(p.startswith(("Claude", "~/.claude")) for p in problems):
+        ok.append("claude: subscription login, no API key, extra usage off")
+
+
+def check_agy():
+    # agy has no API-key mode we know of; it bills against the Google account quota.
+    # The env check above covers the Google key variables it could pick up.
+    if (HOME / ".gemini" / "antigravity").is_dir():
+        ok.append("agy: Google account quota (no API key variables)")
+    else:
+        warnings.append("agy does not look set up (~/.gemini/antigravity missing); run `agy login`")
+
+
+def check_mcp_config():
+    p = HAMBE / "config" / "mcp.json"
+    try:
+        servers = json.loads(p.read_text()).get("mcpServers", {})
+    except Exception as e:  # noqa: BLE001
+        problems.append(f"{p} unreadable ({e.__class__.__name__}); Hambe needs it for --strict-mcp-config")
+        return
+    allowed = {"hambe-delegate"}
+    extra = sorted(set(servers) - allowed)
+    if extra:
+        problems.append(f"config/mcp.json has servers outside Hambe's allowlist: {', '.join(extra)}")
+    else:
+        ok.append(f"MCP allowlist: {', '.join(sorted(servers)) or '(none yet)'}")
+
+
+def check_colibri():
+    try:
+        with urllib.request.urlopen(COLIBRI_URL + "/v1/models", timeout=3) as r:
+            ids = [m["id"] for m in json.load(r).get("data", [])]
+        ok.append(f"colibri up at {COLIBRI_URL}: {', '.join(ids)}")
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def main():
+    quiet = "--quiet" in sys.argv
+    check_env()
+    check_claude()
+    check_agy()
+    check_mcp_config()
+    colibri = check_colibri()
+    if not quiet or problems:
+        for m in ok:
+            print(f"  ok    {m}")
+        for m in warnings:
+            print(f"  warn  {m}")
+        for m in problems:
+            print(f"  FAIL  {m}")
+    if problems:
+        print("hambe-doctor: zero-API-cost rule broken; Hambe will not start.", file=sys.stderr)
+        return 1
+    if not colibri:
+        if not quiet:
+            print(f"  info  colibri not reachable at {COLIBRI_URL}")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

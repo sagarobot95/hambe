@@ -1,0 +1,54 @@
+.hambe-green {
+    color: #2ecc71;
+}
+
+.hambe-amber {
+    color: #f39c12;
+}
+
+.hambe-red {
+    color: #e74c3c;
+}
+
+.hambe-stale {
+    color: #95a5a6;
+}
+
+.hambe-bar-row {
+    spacing: 8px;
+}
+
+.hambe-bar-window {
+    font-size: 0.9em;
+    color: #aaaaaa;
+    min-width: 20px;
+}
+
+.hambe-bar-text {
+    font-size: 0.9em;
+}
+
+.hambe-bar-track {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-radius: 4px;
+    width: 120px;
+    height: 8px;
+}
+
+.hambe-bar-fill-green,
+.hambe-bar-fill-amber,
+.hambe-bar-fill-red {
+    border-radius: 4px;
+}
+
+.hambe-bar-fill-green {
+    background-color: #2ecc71;
+}
+
+.hambe-bar-fill-amber {
+    background-color: #f39c12;
+}
+
+.hambe-bar-fill-red {
+    background-color: #e74c3c;
+}

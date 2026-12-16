@@ -1,0 +1,9 @@
+{
+  "_doc": "Template: bin/hambe renders ${HAMBE_DIR} and passes the result to claude --strict-mcp-config. Only servers listed in hambe-doctor's allowlist may appear here.",
+  "mcpServers": {
+    "hambe-delegate": {
+      "command": "python3",
+      "args": ["${HAMBE_DIR}/delegate/server.py"]
+    }
+  }
+}

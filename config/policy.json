@@ -1,0 +1,8 @@
+{
+  "_doc": "Hambe policy. public_projects: project folders that may use cloud models without /delulu (the scanner still applies). scanner.allow: regexes for matches to ignore (e.g. a public email). scanner.disabled: pattern names to turn off.",
+  "public_projects": [],
+  "scanner": {
+    "allow": ["noreply@anthropic\\.com", "@example\\.(com|org)"],
+    "disabled": []
+  }
+}

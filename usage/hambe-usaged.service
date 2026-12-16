@@ -1,0 +1,16 @@
+[Unit]
+Description=Hambe usage collector (writes usage.json every 60s)
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 %h/hambe/usage/usaged.py
+Restart=on-failure
+RestartSec=30
+# Never print tokens or credentials; the collector reads quota only.
+Environment=HAMBE_STATE=%h/.local/state/hambe
+# Make the service find `agy` even if it starts before the desktop session sets PATH.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+
+[Install]
+WantedBy=default.target

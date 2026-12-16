@@ -1,0 +1,6 @@
+{
+  "uuid": "hambe-usage@local",
+  "name": "Hambe Usage",
+  "description": "Top-bar widget showing Claude/Gemini/agy 5-hour and weekly limit usage.",
+  "shell-version": ["46"]
+}

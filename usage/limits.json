@@ -1,0 +1,7 @@
+{
+  "_doc": "Tune these to your actual Claude Pro limits. 5h_tokens = tokens per 5-hour window; week_tokens = tokens per week. Used as the denominator for the Claude estimate.",
+  "claude": {
+    "5h_tokens": 4000000,
+    "week_tokens": 40000000
+  }
+}

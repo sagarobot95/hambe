@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# hambe: start the local orchestrator (Claude Code on Qwen4 via colibri), only after hambe-doctor passes.
+set -euo pipefail
+
+HAMBE_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+HAMBE_STATE="${HAMBE_STATE:-$HOME/.local/state/hambe}"
+COLIBRI_DIR="${HAMBE_COLIBRI_DIR:-$HOME/colibri}"
+COLIBRI_URL="${HAMBE_COLIBRI_URL:-http://127.0.0.1:8000}"
+MODEL_ID="${HAMBE_MODEL_ID:-qwen4-35b-a3b-colibri}"
+export HAMBE_DIR HAMBE_STATE
+
+# hambe --yolo: no approval prompts, inside a bubblewrap sandbox where only this project folder (plus the
+# folders Hambe and the CLIs need) is writable, enforced by the kernel. Hambe's hooks still apply.
+YOLO=0
+if [ "${1:-}" = "--yolo" ]; then YOLO=1; shift; fi
+if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
+  cat <<'USAGE'
+hambe            start Hambe in the current folder (approvals on)
+hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the current folder, its
+                 ../.hambe-worktrees, and Hambe/Claude/agy state folders are writable; everything else
+                 (your home, ~/hambe's code, system) is read-only. Network stays on (colibri, delegates);
+                 web fetches still need /delulu. Not allowed in $HOME or inside ~/hambe itself.
+Other arguments are passed to Claude Code (e.g. hambe -c to continue, hambe -p "..." for one prompt).
+USAGE
+  exit 0
+fi
+
+set +e
+"$HAMBE_DIR/bin/hambe-doctor"
+rc=$?
+set -e
+if [ "$rc" -eq 1 ]; then exit 1; fi
+
+if [ "$rc" -eq 2 ]; then
+  echo "hambe: starting colibri in the background…"
+  python3 "$COLIBRI_DIR/c/coli" start --background --no-browser >/dev/null
+  for _ in $(seq 1 240); do
+    curl -sf -m 2 "$COLIBRI_URL/v1/models" >/dev/null && break
+    sleep 1
+  done
+  curl -sf -m 2 "$COLIBRI_URL/v1/models" >/dev/null || {
+    echo "hambe: colibri did not come up; see ~/.local/share/colibri/logs/serve.log" >&2; exit 2; }
+  "$HAMBE_DIR/bin/hambe-doctor" --quiet || exit 1
+fi
+
+# Per-launch files with absolute paths (so the hambe folder can live anywhere).
+RUN="$HAMBE_STATE/run"
+mkdir -p "$RUN"
+HAMBE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+export HAMBE_SESSION
+rm -f "$HAMBE_STATE/grant.json"   # a new session never inherits an old /delulu
+python3 - "$HAMBE_DIR" "$RUN" <<'PY'
+import json, sys
+from pathlib import Path
+hd, run = sys.argv[1], Path(sys.argv[2])
+mcp = json.loads(Path(hd, "config/mcp.json").read_text().replace("${HAMBE_DIR}", hd))
+mcp.pop("_doc", None)
+(run / "mcp.json").write_text(json.dumps(mcp, indent=1))
+settings = {
+  "hooks": {
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": f"python3 '{hd}/hooks/delulu_gate.py'"},
+                                    {"type": "command", "command": f"python3 '{hd}/hooks/assign_capture.py' prompt"},
+                                    {"type": "command", "command": f"python3 '{hd}/hooks/memory_gate.py'"}]}],
+    "PreToolUse": [{"matcher": "Bash|Edit|Write|MultiEdit|NotebookEdit",
+                    "hooks": [{"type": "command", "command": f"python3 '{hd}/hooks/guard_tools.py'"}]},
+                   {"matcher": "AskUserQuestion",
+                    "hooks": [{"type": "command", "command": f"python3 '{hd}/hooks/assign_capture.py' pre"}]}],
+    # Only the user's answers to /implement's questions can write hambe.yaml.
+    "PostToolUse": [{"matcher": "AskUserQuestion",
+                     "hooks": [{"type": "command", "command": f"python3 '{hd}/hooks/assign_capture.py' post"}]}],
+  },
+  "permissions": {
+    # Hambe's own tools: no approval prompt. They enforce /delulu, the scanner and quota themselves.
+    "allow": ["mcp__hambe-delegate__*"],
+    # Edit(...) rules cover every file-writing tool (Edit, Write, MultiEdit, NotebookEdit).
+    # WebSearch/WebFetch are Claude Code's own web tools: they would bypass /delulu, so they're off.
+    "deny": [
+      "WebSearch", "WebFetch",
+      "Edit(~/.local/state/hambe/**)", f"Edit(/{hd}/hooks/**)", f"Edit(/{hd}/delegate/**)",
+      f"Edit(/{hd}/config/**)", f"Edit(/{hd}/cc/**)", f"Edit(/{hd}/bin/**)", "Edit(**/hambe.yaml)",
+    ]},
+}
+(run / "claude-settings.json").write_text(json.dumps(settings, indent=1))
+PY
+
+# Claude Code doesn't know colibri's model, so it assumes a 1M-token window and would never compact
+# before overflowing. Read the real window from colibri and enforce it.
+CTX="$(curl -sf -m 3 "$COLIBRI_URL/v1/models" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["data"][0].get("context_length") or 65536)
+except Exception: print(65536)')"
+OUT_TOKENS="${HAMBE_MAX_OUTPUT_TOKENS:-16384}"
+# Claude Code clamps CLAUDE_CODE_AUTO_COMPACT_WINDOW to at least 100k, so for a smaller real window keep
+# the window at 100k and move the trigger with CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: compact at ~75% of the
+# REAL window (65,536 -> ~49k tokens), leaving room for the reply and tool output.
+read -r WINDOW PCT < <(python3 -c "c=int('$CTX'); w=max(c,100000); print(w, max(10, min(95, int(c*0.75*100/w))))")
+
+cd "${HAMBE_WORKDIR:-$PWD}"
+PROJECT="$(pwd -P)"
+SANDBOX=()
+PERM="${HAMBE_PERMISSION_MODE:-default}"
+if [ "$YOLO" -eq 1 ]; then
+  command -v bwrap >/dev/null || { echo "hambe --yolo needs bubblewrap: sudo apt install bubblewrap" >&2; exit 1; }
+  case "$PROJECT" in
+    "$HOME"|/|"$HAMBE_DIR"|"$HAMBE_DIR"/*)
+      echo "hambe --yolo: refusing to make '$PROJECT' writable without approvals. Run it inside a project folder." >&2
+      exit 1 ;;
+  esac
+  # Start Laya outside the sandbox so it outlives this session and isn't restricted.
+  (cd "$HAMBE_DIR/delegate" && python3 -c 'import laya; laya.ensure_running()' >/dev/null 2>&1 || true)
+  WT="$(dirname "$PROJECT")/.hambe-worktrees"
+  mkdir -p "$WT" "$HOME/.claude" "$HOME/.gemini" "$HOME/.cache/antigravity" "$HOME/.config/antigravity" \
+           "$HOME/.config/Antigravity" "$HAMBE_STATE"
+  touch "$HOME/.claude.json"
+  SANDBOX=(bwrap --ro-bind / / --dev-bind /dev /dev --proc /proc --tmpfs /tmp --tmpfs "$HOME/.cache"
+           --bind "$PROJECT" "$PROJECT" --bind "$WT" "$WT"
+           --bind "$HOME/.claude" "$HOME/.claude" --bind "$HOME/.claude.json" "$HOME/.claude.json"
+           --bind "$HAMBE_STATE" "$HAMBE_STATE"
+           --bind "$HOME/.gemini" "$HOME/.gemini" --bind "$HOME/.cache/antigravity" "$HOME/.cache/antigravity"
+           --bind "$HOME/.config/antigravity" "$HOME/.config/antigravity"
+           --bind "$HOME/.config/Antigravity" "$HOME/.config/Antigravity"
+           --die-with-parent --chdir "$PROJECT" --setenv HAMBE_SANDBOX 1)
+  PERM=bypassPermissions
+  echo "hambe --yolo: no approval prompts; writable: $PROJECT, $WT and Hambe/Claude/agy state. Everything else is read-only."
+fi
+# Everything below is local; the doctor already proved no API key variable is set.
+# --setting-sources project,local: your personal Claude Code hooks and plugins stay out of Hambe.
+exec "${SANDBOX[@]}" env \
+  DISABLE_AUTOUPDATER=1 \
+  ANTHROPIC_BASE_URL="$COLIBRI_URL" \
+  ANTHROPIC_AUTH_TOKEN=local \
+  ANTHROPIC_MODEL="$MODEL_ID" \
+  ANTHROPIC_SMALL_FAST_MODEL="$MODEL_ID" \
+  ANTHROPIC_DEFAULT_OPUS_MODEL="$MODEL_ID" \
+  ANTHROPIC_DEFAULT_SONNET_MODEL="$MODEL_ID" \
+  ANTHROPIC_DEFAULT_HAIKU_MODEL="$MODEL_ID" \
+  CLAUDE_CODE_AUTO_COMPACT_WINDOW="$WINDOW" \
+  CLAUDE_AUTOCOMPACT_PCT_OVERRIDE="$PCT" \
+  CLAUDE_CODE_MAX_OUTPUT_TOKENS="$OUT_TOKENS" \
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 \
+  DISABLE_TELEMETRY=1 \
+  claude --setting-sources project,local \
+         --permission-mode "$PERM" \
+         --settings "$RUN/claude-settings.json" \
+         --add-dir "$HAMBE_DIR/cc" \
+         --append-system-prompt "$(cat "$HAMBE_DIR/CLAUDE.md")" \
+         --strict-mcp-config --mcp-config "$RUN/mcp.json" "$@"

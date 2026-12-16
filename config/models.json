@@ -1,0 +1,13 @@
+{
+  "_doc": "Default models per provider. Phase 3's router will choose per task; these are the fallbacks. agy model IDs come from `agy models`. 'build' = default model per builder for /implement suggestions and /build.",
+  "defaults": {
+    "claude": "sonnet",
+    "agy": "gemini-4-neon-low",
+    "web_search": "gemini-4-neon-low"
+  },
+  "build": {
+    "claude": "sonnet",
+    "agy": "gemini-4-carbon-medium",
+    "agy_ui": "gemini-4-neon-medium"
+  }
+}
