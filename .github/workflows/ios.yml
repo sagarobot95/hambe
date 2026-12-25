@@ -8,8 +8,8 @@ permissions: {contents: write}
 concurrency: {group: ios, cancel-in-progress: true}
 jobs:
   build:
-    runs-on: macos-26
-    timeout-minutes: 40
+    runs-on: macos-26-intel      # the Apple-chip Macs (macos-26) are often all taken: jobs then fail after 15 minutes without starting
+    timeout-minutes: 60
     defaults: {run: {working-directory: ios, shell: "bash -eo pipefail {0}"}}
     steps:
       - uses: actions/checkout@v4
