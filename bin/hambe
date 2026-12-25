@@ -12,7 +12,15 @@ export HAMBE_DIR HAMBE_STATE
 # hambe --yolo: no approval prompts, inside a bubblewrap sandbox where only this project folder (plus the
 # folders Hambe and the CLIs need) is writable, enforced by the kernel. Hambe's hooks still apply.
 YOLO=0
-if [ "${1:-}" = "--yolo" ]; then YOLO=1; shift; fi
+AWAKE=0
+# Hambe's own flags come first, in any order.
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yolo) YOLO=1; shift ;;
+    --awake) AWAKE=1; shift ;;
+    *) break ;;
+  esac
+done
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   cat <<'USAGE'
 hambe            start Hambe in the current folder (approvals on)
@@ -20,6 +28,9 @@ hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the curre
                  ../.hambe-worktrees, and Hambe/Claude/agy state folders are writable; everything else
                  (your home, ~/hambe's code, system) is read-only. Network stays on (colibri, delegates);
                  web fetches still need /delulu. Not allowed in $HOME or inside ~/hambe itself.
+hambe --awake    keep the laptop awake while this Hambe session runs: no suspend on idle or battery,
+                 and closing the lid does not suspend. Normal behaviour returns when Hambe exits.
+                 The lock screen still locks. Combine: hambe --yolo --awake
 Other arguments are passed to Claude Code (e.g. hambe -c to continue, hambe -p "..." for one prompt).
 USAGE
   exit 0
@@ -122,9 +133,20 @@ if [ "$YOLO" -eq 1 ]; then
   PERM=bypassPermissions
   echo "hambe --yolo: no approval prompts; writable: $PROJECT, $WT and Hambe/Claude/agy state. Everything else is read-only."
 fi
+AWAKE_CMD=()
+if [ "$AWAKE" = 1 ]; then
+  if command -v systemd-inhibit >/dev/null; then
+    # Runs outside the sandbox; blocks sleep, idle-suspend and the lid switch only while Hambe runs.
+    AWAKE_CMD=(systemd-inhibit --what=sleep:idle:handle-lid-switch --who=Hambe
+               --why="Hambe session in $PWD" --mode=block)
+    echo "hambe --awake: the laptop will not sleep (lid, idle or battery) until this session ends. Keep it plugged in and ventilated."
+  else
+    echo "hambe --awake: systemd-inhibit not found; continuing without it." >&2
+  fi
+fi
 # Everything below is local; the doctor already proved no API key variable is set.
 # --setting-sources project,local: your personal Claude Code hooks and plugins stay out of Hambe.
-exec "${SANDBOX[@]}" env \
+exec "${AWAKE_CMD[@]}" "${SANDBOX[@]}" env \
   DISABLE_AUTOUPDATER=1 \
   ANTHROPIC_BASE_URL="$COLIBRI_URL" \
   ANTHROPIC_AUTH_TOKEN=local \

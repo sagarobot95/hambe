@@ -411,6 +411,11 @@ for every module before anything is sent; worktrees are created one at a time (g
 - `build_status(job, wait)` returns states and each finished module's result once. Merges stay one at a time,
   each approved by the user.
 
+### 3.5i Stay awake (`hambe --awake`)
+Wraps the session in `systemd-inhibit --what=sleep:idle:handle-lid-switch --mode=block` (no sudo), outside the
+sandbox: no suspend on idle or battery and the lid does nothing while Hambe runs; normal behaviour returns when it
+exits. The lock screen still locks. Combine with `--yolo`. Verified 2026-12-16: active during the session, gone after.
+
 ### 3.5 Usage log
 SQLite at `~/.local/state/hambe/usage.db`. Fields: `ts, provider, model, kind, complexity,
 tokens_in, tokens_out, cost, latency_s, ok, escalated`. The policy (step 4) and the widget read it.
