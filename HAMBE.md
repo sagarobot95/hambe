@@ -135,7 +135,8 @@ previous orchestrator (§3.1b) with the same rules. Where this file says Claude 
 
 - **What the container sees:** the project (its whole git repository), `../.hambe-worktrees`, `~/.gitconfig`
   (read-only). Not the rest of the home folder, no logins, no `claude`/`agy`, no Hambe state. No system rights; 8 GB
-  memory (`HAMBE_PI_MEMORY`). It shares the laptop's network (colibri, pip, git), so local services are reachable.
+  memory (`HAMBE_PI_MEMORY`). It has its own network (pip and git work) plus a relay to colibri. Never `--network host`:
+  that also shares the desktop's display, which programs with your user ID may control.
 - **Grants can't be faked:** the bridge accepts one connection, Pi's own at start, then removes the socket. If the
   bridge fails, everything is refused.
 - **Only the local model:** Pi's own cloud logins are not kept, and another model is switched back. `/bug` uploads go
@@ -149,6 +150,37 @@ previous orchestrator (§3.1b) with the same rules. Where this file says Claude 
 - **Conversations:** `~/.local/share/hambe-pi/sessions` (`hambe -c` continues the last one in that folder).
 - **Tests:** `python3 tests/pi_e2e.py` (Docker, about 10 s): real launcher, container and rules against a stand-in model
   that tries to break them. Upgrading Pi: change `PI_VERSION` in `pi/start`, run it, then use it.
+
+### 3.1a The Hambe app (`hambe --app`, or "Hambe" in the apps menu)
+**pi-gui** 1.0.1 (github.com/minghinmatthewlam/pi-gui, MIT, by an independent developer, not the makers of Pi) with
+Hambe's extension: projects (folders), threads side by side, git worktrees, changes, terminal. It brings its own Pi 0.87.1.
+
+```
+hambe --app ~/some/project     add a project and open the app; afterwards the menu icon or `hambe --app` is enough
+```
+The projects are listed in `~/.local/share/hambe-app/projects` (delete a line to remove one). "Open folder" in the app only sees
+those. Closing the window stops Hambe and any running work; the threads are kept (`~/.local/share/hambe-app`).
+
+| Piece | Job |
+|---|---|
+| `pi/app/start` | starts the two containers, the bridge and the window; cleans up |
+| `pi/app/Dockerfile` | image `hambe-app:1.0.1-<hash>`: pi-gui by checksum, with two small patches (below), a private screen (Xvnc) and noVNC |
+| `pi/app/inside.sh`, `web/`, `relay.py` | the private screen, shown in a Chrome window over 127.0.0.1:8791 with a new password every start |
+| `pi/app/worker.py` | git and the terminal of the app, run in the work container |
+| `pi/app/install-icon`, `from-menu` | the apps-menu icon (files in `~/.local/share` only) |
+
+- **Two containers.** The *app* container has no network at all, so nothing set in its screens can reach a cloud model; it reaches
+  colibri and the bridge through sockets. Agents' commands, git and the terminal run in the *work* container, which has the
+  projects and the internet but not the app, its screen or the bridge. So no agent can click or type in the app.
+- **Each thread has its own `/delulu`**, session and `hambe-delegate`; a thread's question only covers that thread.
+- **Threads messaging threads:** pi-gui delivers such a message as if you had typed it. The extension therefore blocks `/` commands in
+  those tools and in scheduled tasks.
+- **Patches:** a project's `.pi` folder never loads (its code would run next to Hambe's rules); a refused message no longer leaves the
+  thread on "Working".
+- **Switching off Hambe's extension** in the settings also cuts off the model: only the extension knows its address.
+- **Limits:** one local model, one request at a time, so parallel threads take turns. No `--yolo`. Not for `~/hambe` itself.
+- **Tests:** `python3 tests/app_e2e.py [folder for screenshots]` (Docker, under a minute). New pi-gui version: change the address and
+  checksum in the Dockerfile; the build stops if the patches no longer fit. Then run the test.
 
 ### 3.1b Previous orchestrator: Claude Code on colibri (`hambe --claude`)
 - colibri serves Qwen4-35B-A3B (IQ3_XXS) on `127.0.0.1:8000`, model ID `qwen4-35b-a3b-colibri`,
@@ -528,6 +560,7 @@ hambe/
 | 5 ✅ | `hambe-usaged` + GNOME extension | Bars visible after a reboot with no terminal open |
 | 6 ✅ | Learning from history | Done 2026-12-16, 92 tests: builder track record per topic (scored by real checks and `/verdict`) shown in every suggestion and overriding rules once ≥3 outcomes clearly disagree; delegate/web_search model kept unless measurably unreliable; `/report`. History backfilled with the 7 verified Phase 3 outcomes. |
 | 6b ✅ | Pi replaces Claude Code as the orchestrator, in Docker; `route_task` (Laya) | Done 2026-12-25: see §3.1. Not yet tried on Pi: a real cloud call, `/build` of a real module. |
+| 6c ✅ | The Hambe app: pi-gui in Docker with Hambe's rules, projects and threads | Done 2026-12-25: see §3.1a. Not yet tried in it: a real cloud call, a real `/build`. |
 | 7 🧪 | **Experiment: snapcompact image context** (`@oh-my-pi/snapcompact`, MIT, Bun ≥ 1.4.4): render *large, background* context (project memory, task history, long docs) into PNG frames for **cloud** readers; the `.md` stays the source of truth, PNGs are a cache keyed by content hash. **Not** for Qwen (local, no quota to save, unverified reading), **not** for exact artifacts (plans, code, versions, paths), which stay text. The scanner runs on the source text before rendering. Pin the version (290 releases in 6 months). | An A/B on real Hambe context: recall of facts (numbers and paths especially) and quota tokens per call (`usage` fields) vs. plain text, for agy-Gemini and Claude. Adopt per provider only if recall holds and tokens drop meaningfully. |
 
 ## 7. Risks and open questions

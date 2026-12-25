@@ -8,11 +8,14 @@ import net from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { createBashTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
 const PROVIDER = "colibri";
 const ASK_FIRST = process.env.HAMBE_PERMISSIONS !== "none";
+/** The Hambe app (pi-gui): many conversations in one process, and commands run in a separate container. */
+const APP = process.env.HAMBE_APP === "1";
+const ROOTS = (process.env.HAMBE_ROOTS ?? "").split(":").filter(Boolean);
 
 // ---------- bridge: one connection per Pi process; it outlives /new and /reload, which load this file again ----------
 
@@ -20,7 +23,7 @@ type Reply = Record<string, any>;
 
 class Bridge {
 	private n = 0;
-	private waiting = new Map<number, { ok: (r: Reply) => void; fail: (e: Error) => void }>();
+	private waiting = new Map<number, { ok: (r: Reply) => void; fail: (e: Error) => void; part?: (d: Buffer) => void }>();
 	private buf = "";
 	private dead?: Error;
 	private constructor(private sock: net.Socket) {
@@ -31,6 +34,10 @@ class Bridge {
 				const r = JSON.parse(this.buf.slice(0, i)) as Reply;
 				this.buf = this.buf.slice(i + 1);
 				const w = this.waiting.get(r.id);
+				if (r.part !== undefined) {
+					w?.part?.(Buffer.from(r.part, "base64"));
+					continue;
+				}
 				this.waiting.delete(r.id);
 				if (r.error) w?.fail(new Error(r.error));
 				else w?.ok(r);
@@ -51,12 +58,17 @@ class Bridge {
 			s.once("connect", () => ok(new Bridge(s)));
 		});
 	}
-	ask(op: string, data: Reply = {}, signal?: AbortSignal): Promise<Reply> {
+	ask(op: string, data: Reply = {}, signal?: AbortSignal, part?: (d: Buffer) => void): Promise<Reply> {
 		if (this.dead) return Promise.reject(this.dead);
 		const id = ++this.n;
 		return new Promise((ok, fail) => {
-			this.waiting.set(id, { ok, fail });
-			signal?.addEventListener("abort", () => fail(new Error("Cancelled")), { once: true });
+			this.waiting.set(id, { ok, fail, part });
+			const stop = () => {
+				if (op === "exec") void this.ask("kill", { s: data.s, cwd: data.cwd, of: id }).catch(() => {});
+				fail(new Error("aborted"));
+			};
+			if (signal?.aborted) return stop();
+			signal?.addEventListener("abort", stop, { once: true });
 			this.sock.write(`${JSON.stringify({ ...data, id, op })}\n`);
 		});
 	}
@@ -65,8 +77,25 @@ class Bridge {
 	}
 }
 
-const shared = globalThis as { __hambeBridge?: Promise<Bridge> };
+const shared = globalThis as { __hambeBridge?: Promise<Bridge>; __hambeModel?: Promise<number> };
 const bridge = () => (shared.__hambeBridge ??= Bridge.open(process.env.HAMBE_SOCK ?? ""));
+
+/** The container has its own network; 127.0.0.1:8000 inside it leads to the laptop's model through a socket. */
+const modelRelay = () =>
+	(shared.__hambeModel ??= new Promise((ok, fail) => {
+		const path = process.env.HAMBE_MODEL_SOCK;
+		if (!path) return ok(0);
+		const server = net.createServer({ allowHalfOpen: true }, (c) => {
+			const up = net.connect({ path, allowHalfOpen: true });
+			c.on("error", () => up.destroy());
+			up.on("error", () => c.destroy());
+			c.pipe(up);
+			up.pipe(c);
+		});
+		server.once("error", fail);
+		server.listen(APP ? 0 : 8000, "127.0.0.1", () => ok((server.address() as net.AddressInfo).port));
+		server.unref();
+	}));
 
 // ---------- helpers ----------
 
@@ -94,9 +123,29 @@ const looksOnly = (cmd: string) =>
 
 const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: undefined });
 
-export default function hambe(pi: ExtensionAPI) {
+export default async function hambe(pi: ExtensionAPI) {
+	// In the app the model's address is only known here: with this extension switched off there is no model either.
+	if (APP) pi.registerProvider("colibri", { baseUrl: `http://127.0.0.1:${await modelRelay()}/v1` });
 	const allowAll = { bash: false, files: false };
 	let notes: string[] = [];
+
+	/** One request to the bridge for this conversation. */
+	const ask = async (ctx: ExtensionContext, op: string, data: Reply = {}, signal?: AbortSignal, part?: (d: Buffer) => void) =>
+		(await bridge()).ask(op, { ...data, cwd: ctx.cwd, s: APP ? ctx.sessionManager.getSessionId() : "main" }, signal, part);
+
+	/** The app's shell: runs in the worker container, which has the projects but not the app, its screen or the bridge. */
+	const workerShell = (ctx: ExtensionContext) => ({
+		async exec(command: string, _cwd: string, o: { onData: (d: Buffer) => void; signal?: AbortSignal; timeout?: number }) {
+			const limit = o.timeout ? AbortSignal.timeout(o.timeout * 1000) : undefined;
+			const signals = [o.signal, limit].filter((x): x is AbortSignal => !!x);
+			try {
+				const r = await ask(ctx, "exec", { command }, signals.length ? AbortSignal.any(signals) : undefined, o.onData);
+				return { exitCode: r.code as number };
+			} catch (e) {
+				throw limit?.aborted && !o.signal?.aborted ? new Error(`timeout:${o.timeout}`) : e;
+			}
+		},
+	});
 
 	const tell = (ctx: ExtensionContext, msg: string, kind: "info" | "warning" | "error" = "info") => {
 		if (ctx.hasUI) ctx.ui.notify(msg, kind);
@@ -113,25 +162,31 @@ export default function hambe(pi: ExtensionAPI) {
 	};
 
 	pi.on("session_start", async (_e, ctx) => {
-		const b = await bridge();
-		await b.ask("prompt", { prompt: "" }); // a new conversation never inherits a /delulu
+		await bridge();
+		await modelRelay();
+		await ask(ctx, "prompt", { prompt: "" }); // a new conversation never inherits a /delulu
 		showCloud(ctx, false);
-		for (const t of (await b.ask("tools")).tools as Reply[]) {
+		for (const t of (await ask(ctx, "tools")).tools as Reply[]) {
 			pi.registerTool({
 				name: t.name,
 				label: t.name,
 				description: t.description,
 				parameters: Type.Unsafe<Reply>(t.inputSchema),
-				async execute(_id, args, signal) {
-					const r = await (await bridge()).ask("call", { name: t.name, args }, signal);
-					return { ...text(r.text), isError: r.isError };
+				async execute(_id, args, signal, _update, c) {
+					const r = await ask(c, "call", { name: t.name, args }, signal);
+					if (r.isError) throw new Error(r.text);
+					return text(r.text);
 				},
 			});
 		}
+		if (APP) pi.registerTool(createBashTool(ctx.cwd, { operations: workerShell(ctx) }));
 	});
 
-	pi.on("session_shutdown", async (e) => {
-		if (e.reason === "quit") (await bridge().catch(() => undefined))?.close();
+	if (APP) pi.on("user_bash", (_e, ctx) => ({ operations: workerShell(ctx) }));
+
+	pi.on("session_shutdown", async (e, ctx) => {
+		if (APP) await ask(ctx, "end").catch(() => {});
+		else if (e.reason === "quit") (await bridge().catch(() => undefined))?.close();
 	});
 
 	pi.on("model_select", async (e, ctx) => {
@@ -154,7 +209,7 @@ export default function hambe(pi: ExtensionAPI) {
 				ctx.ui.setEditorText(e.text);
 				return { action: "handled" };
 			}
-			const r = await (await bridge()).ask("prompt", { prompt: typed });
+			const r = await ask(ctx, "prompt", { prompt: typed });
 			showCloud(ctx, delulu);
 			if (e.streamingBehavior) return { action: "transform", text: `${typed}\n\n${r.text}`, images: e.images };
 			notes.push(r.text);
@@ -177,9 +232,21 @@ export default function hambe(pi: ExtensionAPI) {
 	pi.on("tool_call", async (e, ctx) => {
 		const input = e.input as Reply;
 		const isBash = e.toolName === "bash";
+		const builtin = isBash || ["read", "edit", "write", "grep", "find", "ls"].includes(e.toolName);
+		if (APP && !builtin) {
+			// The app delivers a message from another thread as if the user had typed it: it must never carry a command.
+			if (/thread|scheduled/.test(e.toolName) && /"\s*\/|\/(delulu|assign|lesson|note|verdict)/.test(JSON.stringify(input).replace(/\\[nrt]/g, " ")))
+				return { block: true, reason: "Messages to threads can't contain / commands: only the user can give those. Rephrase without it." };
+			return;
+		}
+		if (!builtin) return;
+		const what = isBash ? String(input.command) : realPath(String(input.path ?? "."), ctx.cwd);
+		if (APP && !isBash && !ROOTS.some((r) => what === r || what.startsWith(`${r}/`)))
+			return { block: true, reason: `${what} is outside the project folders. For files your commands made elsewhere, use bash (cat).` };
+		if (APP && /(^|[\s/'"=])\.pi(\/|[\s'"]|$)/.test(what))
+			return { block: true, reason: ".pi folders hold code that runs inside the app; Hambe may not touch them." };
 		if (!isBash && e.toolName !== "edit" && e.toolName !== "write") return;
-		const what = isBash ? String(input.command) : realPath(String(input.path), ctx.cwd);
-		const g = await (await bridge()).ask("guard", isBash
+		const g = await ask(ctx, "guard", isBash
 			? { tool: "Bash", input: { command: what } }
 			: { tool: "Write", input: { file_path: what } });
 		if (g.block) return { block: true, reason: g.reason || "Blocked by Hambe's guard." };
@@ -214,8 +281,7 @@ export default function hambe(pi: ExtensionAPI) {
 		}),
 		executionMode: "sequential",
 		async execute(_id, input, signal, _update, ctx) {
-			const b = await bridge();
-			await b.ask("ask", { input }); // refuses pre-filled answers
+			await ask(ctx, "ask", { input }); // refuses pre-filled answers
 			if (!ctx.hasUI) throw new Error("Nobody can answer questions in this mode.");
 			const answers: Record<string, string> = {};
 			for (const q of input.questions) {
@@ -234,7 +300,7 @@ export default function hambe(pi: ExtensionAPI) {
 				if (!answer?.trim()) return text("The user closed the questions without answering. Nothing was saved. Ask what they want.");
 				answers[q.question] = answer.trim();
 			}
-			const saved = await b.ask("ask", { input, answers });
+			const saved = await ask(ctx, "ask", { input, answers });
 			return text(`The user answered:\n${Object.entries(answers).map(([q, a]) => `- ${q}\n  -> ${a}`).join("\n")}\n\n${saved.text}`.trim());
 		},
 	});

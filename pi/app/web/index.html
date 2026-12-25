@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Hambe</title>
+<link rel="icon" href="data:,">
+<style>
+  html,body{margin:0;height:100%;background:#1b1b1b;overflow:hidden}
+  #screen{position:fixed;inset:0}
+  #note{position:fixed;inset:0;display:grid;place-items:center;color:#ccc;font:16px system-ui;pointer-events:none}
+</style>
+<div id="screen"></div><div id="note">Starting Hambe…</div>
+<script type="module">
+import RFB from "./core/rfb.js";
+const key = location.hash.slice(1), note = document.getElementById("note");
+let rfb, mine = "", tries = 0;
+function connect() {
+  rfb = new RFB(document.getElementById("screen"), `ws://${location.host}/websockify`, { credentials: { password: key } });
+  rfb.resizeSession = true;
+  rfb.qualityLevel = 9; rfb.compressionLevel = 0;
+  rfb.addEventListener("connect", () => { note.textContent = ""; tries = 0; rfb.focus(); paste(); });
+  rfb.addEventListener("disconnect", () => {
+    note.textContent = ++tries < 40 ? "Connecting to Hambe…" : "Hambe has stopped. Close this window and start it again.";
+    if (tries < 40) setTimeout(connect, 500);
+  });
+  rfb.addEventListener("securityfailure", () => { tries = 99; });
+  // Copy in the app -> the laptop's clipboard, and the other way round when the window gets the focus.
+  rfb.addEventListener("clipboard", (e) => { mine = e.detail.text; navigator.clipboard.writeText(mine).catch(() => {}); });
+}
+async function paste() {
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t && t !== mine) { mine = t; rfb.clipboardPasteFrom(t); }
+  } catch {}
+}
+addEventListener("focus", () => { rfb?.focus(); paste(); });
+connect();
+</script></html>

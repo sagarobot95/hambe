@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Started from the apps menu, where there is no terminal: problems are shown as a notification.
+LOG="${XDG_DATA_HOME:-$HOME/.local/share}/hambe-app/last-start.log"
+mkdir -p "$(dirname "$LOG")"
+export PATH="$HOME/.local/bin:$PATH"
+"$(dirname "$(readlink -f "$0")")/../../bin/hambe" --app "$@" >"$LOG" 2>&1 </dev/null && exit 0
+notify-send "Hambe did not start" "$(tail -n 2 "$LOG")"

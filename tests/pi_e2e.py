@@ -116,6 +116,11 @@ def check(name, ok, detail=""):
         FAILED.append(name)
 
 
+def leftovers():
+    names = subprocess.run(["docker", "ps", "-a", "--filter", "name=hambe-pi-", "--format", "{{.Names}}"], capture_output=True, text=True).stdout
+    return set(names.split()) | {str(p) for p in Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")).glob("hambe-pi.*")}
+
+
 def last_text(seen):
     return json.dumps(seen["messages"], ensure_ascii=False)
 
@@ -140,6 +145,7 @@ def main():
     subprocess.run("git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm init",
                    shell=True, cwd=proj, check=True)
 
+    before = leftovers()
     pi = Pi(env, proj)
     # --- what the model is given
     pi.ask("hello", "hi")
@@ -197,6 +203,11 @@ def main():
     r = pi.ask("x", ("bash", {"command": forge}))[0]
     check("the model can't reach the bridge to fake a /delulu", "refused" in r and "CONNECTED" not in r, r)
 
+    reach = ("python3 - <<'E'\nimport socket\nfor f,a in ((socket.AF_UNIX,'\\0/tmp/.X11-unix/X%d' % int('" + os.environ.get("DISPLAY", ":0").split(":")[1].split(".")[0]
+             + "')),(socket.AF_INET,('127.0.0.1',8080))):\n s=socket.socket(f)\n try:\n  s.connect(a); print('REACHED', a)\n except OSError as e: print('closed')\nE")
+    r = pi.ask("x", ("bash", {"command": reach}))[0]
+    check("it can't reach your screen or the laptop's own services", r.count("closed") == 2 and "REACHED" not in r, r)
+
     # --- cloud
     d = ("delegate", {"provider": "claude", "model": "haiku", "prompt": "Explain MAVLink."})
     r = pi.ask("please /delulu this", d, ("route_task", {"task": "Explain MAVLink."}))
@@ -251,9 +262,9 @@ def main():
     check("--yolo runs without asking, guard still on", (proj / "y.txt").exists() and len(calls()) == 1, p.stdout + p.stderr)
     p = subprocess.run([str(HAMBE / "bin/hambe"), "--yolo"], cwd=Path.home(), env=env, capture_output=True, text=True)
     check("--yolo refuses your home folder", p.returncode == 1, p.stderr)
-    left = list(Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")).glob("hambe-pi.*")) + list(TMP.glob(".hambe-worktrees"))
-    names = subprocess.run(["docker", "ps", "-a", "--filter", "name=hambe-pi-", "--format", "{{.Names}}"], capture_output=True, text=True).stdout
-    check("nothing is left behind", not left and not names.strip() and not (TMP / "state/grant.json").exists(), (left, names))
+    time.sleep(0.5)
+    left = leftovers() - before     # a Hambe you have open yourself doesn't count
+    check("nothing is left behind", not left and not (TMP / ".hambe-worktrees").exists() and not (TMP / "state/grant.json").exists(), left)
 
 
 if __name__ == "__main__":

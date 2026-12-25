@@ -2,6 +2,7 @@
 
 Only hooks call save_assignments(): the model's tools are denied write access to hambe.yaml.
 """
+import os
 import re
 import time
 from pathlib import Path
@@ -10,7 +11,7 @@ import yaml
 
 from common import STATE, load_json, session_id, write_json
 
-PENDING_FILE = STATE / "pending-assign.json"
+PENDING_FILE = Path(os.environ.get("HAMBE_PENDING_FILE") or STATE / "pending-assign.json")
 YAML_NAME = "hambe.yaml"
 QUESTION_RX = re.compile(r"module\s+«([a-z0-9_]+)»")
 

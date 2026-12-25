@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Start the Hambe app: pi-gui in one container (no network), the agents' commands in another, and a window on the desktop.
+# Called by bin/hambe --app [folder...], which has checked everything. Folders given once are remembered.
+set -euo pipefail
+APP_IMAGE="hambe-app:1.0.1-$(cat "$HAMBE_DIR/pi/app/Dockerfile" | sha256sum | cut -c1-8)"
+WORK_IMAGE="${HAMBE_PI_IMAGE:-hambe-pi:1.11.0}"
+PORT="${HAMBE_APP_PORT:-8791}"
+DATA="${XDG_DATA_HOME:-$HOME/.local/share}/hambe-app"
+LIST="$DATA/projects"
+
+say() { echo "hambe: $*"; }
+die() {
+  echo "hambe: $*" >&2
+  exit 1
+}
+[ "$YOLO" = 0 ] || die "--yolo doesn't work with --app: the app always asks."
+
+mkdir -p "$DATA"/{agent,data,worktrees,window}
+touch "$LIST"
+exec 9>"$DATA/lock"
+flock -n 9 || die "the app is already open."
+
+for p in "$@"; do
+  p="$(cd "$p" 2>/dev/null && pwd -P)" || die "no such folder: $p"
+  top="$(git -C "$p" rev-parse --show-toplevel 2>/dev/null || true)"
+  [ -z "$top" ] || [ "$top" = "$HOME" ] || p="$top"
+  case "$HOME/" in "$p"/*) die "$p contains your home folder; give a project folder." ;; esac
+  case "$p/" in
+    "$HAMBE_DIR"/*) die "the app can't work on Hambe's own code; use hambe in the terminal." ;;
+    "${XDG_DATA_HOME:-$HOME/.local/share}"/*|"$HOME"/.*) die "$p is a hidden folder of your home; give a project folder." ;;
+  esac
+  case "$HAMBE_DIR/" in "$p"/*) die "$p contains Hambe itself; give a project folder." ;; esac
+  case "$p" in *[:,]*) die "folder names with : or , don't work here." ;; esac
+  grep -qxF "$p" "$LIST" || echo "$p" >> "$LIST"
+done
+PROJECTS=()
+while IFS= read -r p; do if [ -d "$p" ]; then PROJECTS+=("$p"); else say "skipping $p (gone)"; fi; done < "$LIST"
+if [ ${#PROJECTS[@]} = 0 ]; then
+  p="$HOME/hambe-projects/first-project"
+  mkdir -p "$p"; [ -d "$p/.git" ] || git -C "$p" init -q
+  echo "$p" >> "$LIST"; PROJECTS=("$p")
+fi
+
+for i in "$WORK_IMAGE|$HAMBE_DIR/pi/Dockerfile" "$APP_IMAGE|$HAMBE_DIR/pi/app/Dockerfile"; do
+  docker image inspect "${i%%|*}" >/dev/null 2>&1 && continue
+  say "building the Docker image ${i%%|*} (once, a few minutes)..."
+  docker build -q --build-arg PI_VERSION=1.11.0 -t "${i%%|*}" - < "${i##*|}" >/dev/null || die "building ${i%%|*} failed."
+done
+
+JOB="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hambe-app.XXXXXX")"
+mkdir "$JOB/sock" "$JOB/worker"
+APP="hambe-app-$HAMBE_SESSION"; WORKER="hambe-worker-$HAMBE_SESSION"
+PIDS=()
+WTS=()
+cleanup() {
+  trap - EXIT; trap '' INT TERM HUP
+  docker stop -t 8 "$APP" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$WORKER" >/dev/null 2>&1 || true
+  [ ${#PIDS[@]} = 0 ] || kill "${PIDS[@]}" 2>/dev/null || true
+  wait 2>/dev/null || true
+  rm -rf "$JOB"
+  [ ${#WTS[@]} = 0 ] || rmdir "${WTS[@]}" 2>/dev/null || true
+}
+trap cleanup EXIT
+trap 'exit 130' INT TERM HUP
+
+m() { printf 'type=bind,source=%s,target=%s%s' "$1" "$2" "${3:-}"; }
+ROOTS="$DATA/worktrees"; START=""
+COMMON=(--init --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --pids-limit 2048
+        --tmpfs "$HOME:uid=$(id -u),gid=$(id -g),mode=700,exec,size=2g" --tmpfs /tmp:exec,size=2g
+        --mount "$(m /etc/localtime /etc/localtime ,readonly)" --mount "$(m "$DATA/worktrees" "$DATA/worktrees")"
+        --mount "$(m "$HAMBE_DIR/pi" /hambe/pi ,readonly)" --mount "$(m "$JOB/worker" /hambe/worker)"
+        -e "HOME=$HOME" -e "USER=${USER:-hambe}" -e LANG=C.UTF-8 -e TERM=xterm-256color)
+[ ! -f "$HOME/.gitconfig" ] || COMMON+=(--mount "$(m "$HOME/.gitconfig" "$HOME/.gitconfig" ,readonly)")
+for p in "${PROJECTS[@]}"; do
+  COMMON+=(--mount "$(m "$p" "$p")"); ROOTS+=":$p"; START+="${START:+:}$p"
+  wt="$(dirname "$p")/.hambe-worktrees"      # where Claude and agy build
+  case " ${WTS[*]} " in *" $wt "*) ;; *) mkdir -p "$wt"; WTS+=("$wt"); ROOTS+=":$wt"; COMMON+=(--mount "$(m "$wt" "$wt")") ;; esac
+done
+
+docker run -d --rm --name "$WORKER" "${COMMON[@]}" --memory "${HAMBE_PI_MEMORY:-8g}" \
+  --entrypoint python3 "$WORK_IMAGE" /hambe/pi/app/worker.py serve >/dev/null
+
+(cd "${PROJECTS[0]}" && HAMBE_ROOTS="$ROOTS" HAMBE_WORKER="$WORKER" \
+  exec python3 "$HAMBE_DIR/pi/bridge.py" "$JOB/sock/bridge") </dev/null >"$JOB/bridge.log" 2>&1 9>&- &
+PIDS+=($!)
+for _ in $(seq 100); do [ -S "$JOB/sock/bridge" ] && [ -S "$JOB/worker/sock" ] && break; sleep 0.05; done
+[ -S "$JOB/sock/bridge" ] && [ -S "$JOB/worker/sock" ] || { cat "$JOB/bridge.log" >&2; die "the bridge did not start."; }
+
+# Settings are written fresh at every start: only the local model, only Hambe's extension and commands.
+rm -f "$DATA/agent/settings.json" "$DATA/agent/models.json"
+HAMBE_MODEL_URL=http://127.0.0.1:9/v1 python3 "$HAMBE_DIR/pi/settings.py" "$DATA/agent" '{"extensions": ["/hambe/pi/hambe.ts"], "prompts": ["/hambe/commands"], "packages": []}'
+cat "$HAMBE_DIR/CLAUDE.md" "$HAMBE_DIR/pi/RULES.md" "$HAMBE_DIR/pi/app/RULES.md" > "$DATA/agent/APPEND_SYSTEM.md"
+
+KEY="$(python3 -c 'import secrets,string; print("".join(secrets.choice(string.ascii_letters+string.digits) for _ in range(8)))')"
+export HAMBE_WINDOW_KEY="$KEY"
+# Drawn at the screen's full resolution: pi-gui enlarges itself, the window shows it pixel for pixel.
+SCALE="${HAMBE_APP_SCALE:-$(xrdb -query 2>/dev/null | awk '/^Xft.dpi:/ {printf "%.2f", $2/96}')}"
+docker run -d --name "$APP" "${COMMON[@]}" --network none --memory "${HAMBE_APP_MEMORY:-4g}" \
+  --mount "$(m "$HAMBE_DIR/cc/.claude/commands" /hambe/commands ,readonly)" \
+  --mount "$(m "$DATA/agent" /hambe/agent)" --mount "$(m "$DATA/data" "$DATA/data")" --mount "$(m "$JOB/sock" /hambe/sock)" \
+  -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_APP_USER_DATA_DIR="$DATA/data" -e PI_APP_INITIAL_WORKSPACES="$START" \
+  -e PI_OFFLINE=1 -e PI_RADIUS_GATEWAY=http://127.0.0.1:9 -e SHELL=/usr/local/bin/worker-shell \
+  -e HAMBE_APP=1 -e "HAMBE_ROOTS=$ROOTS" -e HAMBE_SOCK=/hambe/sock/bridge -e HAMBE_MODEL_SOCK=/hambe/sock/bridge.model \
+  -e HAMBE_WINDOW_KEY -e "HAMBE_APP_SCALE=${SCALE:-1}" -e "HAMBE_APP_ARGS=${HAMBE_APP_ARGS:-}" --workdir "$HOME" "$APP_IMAGE" >/dev/null
+unset HAMBE_WINDOW_KEY
+for _ in $(seq 200); do [ -S "$JOB/sock/window" ] && break; sleep 0.05; done
+[ -S "$JOB/sock/window" ] || { docker logs "$APP" 2>&1 | tail -5 >&2; die "the app did not start."; }
+
+python3 "$HAMBE_DIR/pi/app/relay.py" "tcp:127.0.0.1:$PORT" "unix:$JOB/sock/window" 2>/dev/null 9>&- &
+PIDS+=($!)
+sleep 0.3
+kill -0 "${PIDS[-1]}" 2>/dev/null || die "port $PORT is in use; set HAMBE_APP_PORT to another one."
+
+URL="http://127.0.0.1:$PORT/#$KEY"
+say "projects: ${PROJECTS[*]}"
+AWAKE_CMD=()
+[ "$AWAKE" = 0 ] || AWAKE_CMD=(systemd-inhibit --what=sleep:idle:handle-lid-switch --who=Hambe --why="Hambe app" --mode=block)
+if [ "${HAMBE_APP_WINDOW:-1}" = 0 ]; then
+  echo "window: $URL"
+  "${AWAKE_CMD[@]}" docker wait "$APP" >/dev/null 9>&- &
+else
+  # Chrome only draws the window: its own profile, no extensions.
+  BROWSER="$(command -v google-chrome || command -v chromium)" || die "needs google-chrome or chromium to show its window."
+  say "closing the window stops Hambe; your threads are kept."
+  SIZE="$(awk "BEGIN {printf \"%d,%d\", 1250*${SCALE:-1}, 780*${SCALE:-1}}")"     # the first time; Chrome remembers yours
+  "${AWAKE_CMD[@]}" "$BROWSER" --app="$URL" --window-size="$SIZE" --user-data-dir="$DATA/window" --class=Hambe --no-first-run \
+    --no-default-browser-check --disable-extensions --force-device-scale-factor=1 --disable-sync --password-store=basic >/dev/null 2>&1 9>&- &
+fi
+# In the background, so that a signal is handled at once.
+PIDS+=($!)
+wait "${PIDS[-1]}" || true

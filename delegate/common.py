@@ -7,7 +7,8 @@ from pathlib import Path
 
 HAMBE_DIR = Path(os.environ.get("HAMBE_DIR") or Path(__file__).resolve().parents[1])
 STATE = Path(os.environ.get("HAMBE_STATE") or Path.home() / ".local" / "state" / "hambe")
-GRANT_FILE = STATE / "grant.json"
+# The Hambe app runs several conversations at once: each gets its own grant (pi/bridge.py sets the variable).
+GRANT_FILE = Path(os.environ.get("HAMBE_GRANT_FILE") or STATE / "grant.json")
 QUOTA_FILE = STATE / "quota.json"
 RUNS_DIR = Path(os.environ.get("HAMBE_RUNS") or HAMBE_DIR / "runs")
 GRANT_MAX_AGE_S = 12 * 3600  # a grant never outlives a long working session

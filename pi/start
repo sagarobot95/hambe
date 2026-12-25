@@ -39,23 +39,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-python3 - "$JOB/agent" <<'PY'
-import json, os, sys
-from pathlib import Path
-out, ctx, most = Path(sys.argv[1]), int(os.environ["CTX"]), int(os.environ["OUT_TOKENS"])
-model = os.environ["MODEL_ID"]
-(out / "models.json").write_text(json.dumps({"providers": {"colibri": {
-    "baseUrl": os.environ["COLIBRI_URL"] + "/v1", "api": "openai-completions", "apiKey": "local",
-    "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False, "supportsStore": False,
-               "maxTokensField": "max_tokens", "thinkingFormat": "qwen"},
-    "models": [{"id": model, "name": "Qwen4 (this laptop)", "reasoning": True, "input": ["text"],
-                "contextWindow": ctx, "maxTokens": most,
-                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}}, indent=1))
-(out / "settings.json").write_text(json.dumps({
-    "defaultProvider": "colibri", "defaultModel": model, "defaultThinkingLevel": "medium",
-    "enabledModels": ["colibri/*"], "cacheWarming": "off", "quietStartup": "header", "enableAnalytics": False,
-    "defaultProjectTrust": "never", "compaction": {"reserveTokens": most, "keepRecentTokens": 12000}}, indent=1))
-PY
+python3 "$HAMBE_DIR/pi/settings.py" "$JOB/agent"
 
 (cd "$PROJECT" && exec python3 "$HAMBE_DIR/pi/bridge.py" "$JOB/sock/bridge") </dev/null >"$JOB/bridge.log" 2>&1 &
 BRIDGE=$!
@@ -64,7 +48,7 @@ for _ in $(seq 100); do [ -S "$JOB/sock/bridge" ] && break; sleep 0.05; done
 
 m() { printf 'type=bind,source=%s,target=%s%s' "$1" "$2" "${3:-}"; }
 ARGS=(--rm -i --init --name "hambe-pi-$HAMBE_SESSION" --user "$(id -u):$(id -g)" --cap-drop ALL
-      --security-opt no-new-privileges --pids-limit 2048 --memory "${HAMBE_PI_MEMORY:-8g}" --network host
+      --security-opt no-new-privileges --pids-limit 2048 --memory "${HAMBE_PI_MEMORY:-8g}"
       --tmpfs "$HOME:uid=$(id -u),gid=$(id -g),mode=700,exec,size=2g" --tmpfs /tmp:exec,size=2g
       --mount "$(m "$MOUNT" "$MOUNT")" --mount "$(m "$WT" "$WT")"
       --mount "$(m "$HAMBE_DIR/pi" /hambe/pi ,readonly)" --mount "$(m "$HAMBE_DIR/cc/.claude/commands" /hambe/commands ,readonly)"
@@ -77,7 +61,7 @@ ARGS=(--rm -i --init --name "hambe-pi-$HAMBE_SESSION" --user "$(id -u):$(id -g)"
       -e "HOME=$HOME" -e "USER=${USER:-hambe}" -e "TERM=${TERM:-xterm-256color}" -e "COLORTERM=${COLORTERM:-}" -e "LANG=C.UTF-8"
       -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_CODING_AGENT_SESSION_DIR=/hambe/sessions
       -e PI_OFFLINE=1 -e PI_RADIUS_GATEWAY=http://127.0.0.1:9 -e PI_CLIPBOARD_OSC52=1
-      -e HAMBE_SOCK=/hambe/sock/bridge)
+      -e HAMBE_SOCK=/hambe/sock/bridge -e HAMBE_MODEL_SOCK=/hambe/sock/bridge.model)
 [ "$YOLO" = 0 ] || ARGS+=(-e HAMBE_PERMISSIONS=none)
 [ ! -f "$HOME/.gitconfig" ] || ARGS+=(--mount "$(m "$HOME/.gitconfig" "$HOME/.gitconfig" ,readonly)")
 if [ -t 0 ] && [ -t 1 ]; then ARGS+=(-t); fi

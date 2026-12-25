@@ -21,6 +21,7 @@ while [ $# -gt 0 ]; do
     --yolo) YOLO=1; shift ;;
     --awake) AWAKE=1; shift ;;
     --claude) FRONT=claude; shift ;;
+    --app) FRONT=app; shift ;;
     *) break ;;
   esac
 done
@@ -28,6 +29,9 @@ if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   cat <<'USAGE'
 hambe            start Hambe in the current folder (approvals on). It runs on Pi in Docker and sees only this
                  project; from your home folder it gets an empty folder, ~/hambe-scratch, instead.
+hambe --app [folder...]
+                 open the Hambe app: a window with your projects and threads, in Docker, with the same rules.
+                 Name a folder once to add it as a project; after that plain `hambe --app` is enough.
 hambe --claude   start the previous Hambe, on Claude Code (same local model, same rules, not in Docker).
                  Use it when a build needs tools that are installed on the laptop, such as ROS or CUDA.
 hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the current folder, its
@@ -75,6 +79,10 @@ OUT_TOKENS="${HAMBE_MAX_OUTPUT_TOKENS:-16384}"
 if [ "$FRONT" = pi ]; then
   export COLIBRI_URL MODEL_ID CTX OUT_TOKENS YOLO AWAKE
   exec "$HAMBE_DIR/pi/start" "$@"
+fi
+if [ "$FRONT" = app ]; then
+  export COLIBRI_URL MODEL_ID CTX OUT_TOKENS YOLO AWAKE
+  exec "$HAMBE_DIR/pi/app/start" "$@"
 fi
 
 # ---- hambe --claude ----
