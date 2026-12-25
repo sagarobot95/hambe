@@ -46,7 +46,8 @@ class H(BaseHTTPRequestHandler):
             if u.path == "/v1/projects":
                 rows = [{"id": i, "title": t, "status": s, "updatedAt": "2026-12-25T10:00:00Z", "preview": p, "unseen": i == "t2", "question": i == "t1" and S["asked"]}
                         for i, t, s, p in (("t1", "Fix the calculator", S["status"], "Done"), ("t2", "Tidy the readme", "idle", "The readme is shorter now.")) if i in S["threads"]]
-                return self.out({"rev": S["rev"], "projects": [{"id": W, "name": "music app", "threads": rows}, {"id": "/x", "name": "first-project", "threads": []}]})
+                return self.out({"rev": S["rev"], "projects": [{"id": W, "name": "music app", "chat": False, "threads": rows}, {"id": "/x", "name": "first-project", "chat": False, "threads": []},
+                    {"id": "/chats", "name": "Chats", "chat": True, "threads": [{"id": "c1", "title": "Best monsoon treks", "status": "idle", "updatedAt": "2026-12-25T10:00:00Z", "preview": "Three routes stand out", "unseen": False, "question": False}]}]})
             if u.path == "/v1/thread" and q.get("workspace") == W:
                 return self.out({"rev": S["rev"], "id": q["id"], "workspace": W, "title": "Fix the calculator", "status": S["status"], "note": "⌂ local only", "error": "",
                                  "question": Q if S["asked"] else None,

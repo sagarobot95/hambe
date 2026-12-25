@@ -6,14 +6,20 @@ struct ProjectsView: View {
     @State private var path: [ThreadRef] = []
     @State private var creating = false
     @State private var settings = false
+    @AppStorage("chats") private var chats = false
+    private var chatSpace: Project? { store.projects.first(where: \.isChat) }
 
     var body: some View {
         NavigationStack(path: $path) {
             List {
                 if !store.problem.isEmpty { Label(store.problem, systemImage: "wifi.exclamationmark").foregroundStyle(.red).listRowBackground(Theme.card) }
-                ForEach(store.projects) { p in
+                if chatSpace != nil {
+                    Picker("Show", selection: $chats) { Text("Chats").tag(true); Text("Projects").tag(false) }
+                        .pickerStyle(.segmented).listRowBackground(Color.clear).listRowInsets(EdgeInsets()).listRowSeparator(.hidden)
+                }
+                ForEach(store.projects.filter { $0.isChat == (chats && chatSpace != nil) }) { p in
                     Section {
-                        if p.threads.isEmpty { Text("No threads yet").foregroundStyle(.secondary).listRowBackground(Theme.card) }
+                        if p.threads.isEmpty { Text(p.isChat ? "Ask about anything on the web, or plan something" : "No threads yet").foregroundStyle(.secondary).listRowBackground(Theme.card) }
                         ForEach(p.threads) { t in
                             let ref = ThreadRef(workspace: p.id, id: t.id)
                             NavigationLink(value: ref) { Row(thread: t) }
@@ -22,7 +28,7 @@ struct ProjectsView: View {
                                     Button("Archive") { Task { do { try await store.api?.archive(ref) } catch { store.problem = Store.explain(error) } } }.tint(Theme.rust)
                                 }
                         }
-                    } header: { Label(p.name, systemImage: "folder.fill").foregroundStyle(Theme.accent).textCase(nil).font(.headline) }
+                    } header: { Label(p.isChat ? "Web and planning" : p.name, systemImage: p.isChat ? "globe" : "folder.fill").foregroundStyle(Theme.accent).textCase(nil).font(.headline) }
                 }
             }
             .overlay { if !store.loaded && store.problem.isEmpty { ProgressView() } }
@@ -33,10 +39,10 @@ struct ProjectsView: View {
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button { settings = true } label: { HambeIcon(size: 32) }.accessibilityLabel("Settings") }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button { creating = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel("New thread").disabled(store.projects.isEmpty)
+                    Button { creating = true } label: { Image(systemName: "square.and.pencil") }.accessibilityLabel(chats && chatSpace != nil ? "New chat" : "New thread").disabled(store.projects.isEmpty)
                 }
             }
-            .sheet(isPresented: $creating) { NewThreadView { path = [$0] } }
+            .sheet(isPresented: $creating) { NewThreadView(chat: chats ? chatSpace : nil) { path = [$0] } }
             .confirmationDialog("Connected to \(store.address)", isPresented: $settings, titleVisibility: .visible) {
                 Button("Unpair this phone", role: .destructive) { store.unpair() }
             }
@@ -68,6 +74,7 @@ private struct Row: View {
 struct NewThreadView: View {
     @Environment(Store.self) private var store
     @Environment(\.dismiss) private var dismiss
+    let chat: Project?
     let opened: (ThreadRef) -> Void
     @State private var project = ""
     @State private var text = ""
@@ -80,10 +87,12 @@ struct NewThreadView: View {
         NavigationStack {
             VStack(spacing: 16) {
                 HambeIcon(size: 72)
-                Picker("Project", selection: $project) { ForEach(store.projects) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
-                TextField("What should Hambe do?", text: $text, axis: .vertical).lineLimit(4...10).focused($typing).accessibilityIdentifier("prompt")
+                if chat == nil {
+                    Picker("Project", selection: $project) { ForEach(store.projects.filter { !$0.isChat }) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
+                }
+                TextField(chat == nil ? "What should Hambe do?" : "Search the web or plan something", text: $text, axis: .vertical).lineLimit(4...10).focused($typing).accessibilityIdentifier("prompt")
                     .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Toggle("Separate copy (git worktree)", isOn: $worktree).tint(Theme.rust)
+                if chat == nil { Toggle("Separate copy (git worktree)", isOn: $worktree).tint(Theme.rust) }
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
                 Button(busy ? "Starting…" : "Start") {
                     busy = true
@@ -100,9 +109,9 @@ struct NewThreadView: View {
                 Spacer()
             }
             .padding(20).background(Theme.background)
-            .navigationTitle("New thread").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(chat == nil ? "New thread" : "New chat").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-            .onAppear { project = store.projects.first?.id ?? ""; typing = true }
+            .onAppear { project = (chat ?? store.projects.first { !$0.isChat })?.id ?? ""; typing = true }
         }
     }
 }

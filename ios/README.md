@@ -1,7 +1,7 @@
 # Hambe for iPhone
 
 A SwiftUI app (iOS 17 or later) for the projects and threads of the Hambe app on your laptop: read and write in threads, answer Hambe's
-questions, start, stop and archive threads. All work happens on the laptop, which must be on, awake and running Hambe.
+questions, start, stop and archive threads. Two tabs: Chats (web search and planning) and Projects (work on files). All work happens on the laptop, which must be on, awake and running Hambe.
 
 ```
 iPhone app --Tailscale (encrypted)--> tailscale container --socket--> pi/phone/gateway.js --> pi-gui's hidden phone window --> Hambe's rules

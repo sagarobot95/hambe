@@ -3,7 +3,9 @@ import Security
 
 struct Project: Decodable, Identifiable, Hashable {
     let id: String, name: String
+    let chat: Bool?
     let threads: [ThreadRow]
+    var isChat: Bool { chat == true }
 }
 
 struct ThreadRow: Decodable, Identifiable, Hashable {

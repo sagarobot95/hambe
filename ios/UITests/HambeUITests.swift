@@ -58,6 +58,25 @@ final class HambeUITests: XCTestCase {
         XCTAssert(app.descendants(matching: .any)["message"].firstMatch.waitForExistence(timeout: 10))
     }
 
+    func test4Chats() {
+        continueAfterFailure = false
+        app.launchEnvironment = ["HAMBE_ADDRESS": "http://localhost:8787", "HAMBE_TOKEN": "test"]
+        app.launch()
+        XCTAssert(app.staticTexts["Fix the calculator"].waitForExistence(timeout: 20))
+        XCTAssertFalse(app.staticTexts["Best monsoon treks"].exists)
+        app.buttons["Chats"].tap()
+        XCTAssert(app.staticTexts["Best monsoon treks"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.staticTexts["Fix the calculator"].exists)
+        shot("8-chats")
+        app.buttons["New chat"].tap()
+        XCTAssert(app.descendants(matching: .any)["prompt"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.switches.firstMatch.exists)
+        shot("9-new-chat")
+        app.buttons["Cancel"].tap()
+        app.buttons["Projects"].tap()
+        XCTAssert(app.staticTexts["Fix the calculator"].waitForExistence(timeout: 10))
+    }
+
     func test3Dark() {
         continueAfterFailure = false
         app.launchEnvironment = ["HAMBE_ADDRESS": "http://localhost:8787", "HAMBE_TOKEN": "test", "HAMBE_DARK": "1"]
