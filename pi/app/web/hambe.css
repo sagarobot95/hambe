@@ -1,0 +1,21 @@
+/* Hambe's look for pi-gui, on top of its own styles; the base colours are the "Hambe" preset set in the Dockerfile.
+   --hambe-icon comes from the launcher (pi/app/start): your own picture, or icon.svg. */
+@import url("file:///hambe/icon/icon.css");
+:root:root {
+  --hambe-orange: linear-gradient(135deg, #fd8036, #fd4f2a);
+  --button-primary-bg: #fd6a2e; --button-primary-border: #fd4f2a; --button-primary-ink: #070908;
+  --button-primary-hover-bg: #fd8036; --button-primary-hover-border: #fd6a2e;
+}
+.button--primary:not(:disabled) { background: var(--hambe-orange); border-color: transparent; }
+.sidebar::before { content: "Hambe"; position: absolute; top: 12px; left: 14px; height: 30px; padding-left: 39px; display: flex; align-items: center;
+  font-size: 16px; font-weight: 700; color: var(--text-strong); background: var(--hambe-icon) left center / 30px 30px no-repeat; pointer-events: none; z-index: 1; }
+.new-thread__logo { width: 88px; height: 88px; background: var(--hambe-icon) center / contain no-repeat; }
+.new-thread__logo svg { display: none; }
+/* The sidebar button goes to the sidebar's right edge, next to the name. */
+.shell:not(.shell--sidebar-collapsed) .sidebar-toggle { left: calc(min(var(--sidebar-width), 45vw) - var(--titlebar-toggle-size) - 12px); }
+@media (max-width: 760px) { .shell:not(.shell--sidebar-collapsed) .sidebar-toggle { left: calc(min(var(--sidebar-width), 84vw) - var(--titlebar-toggle-size) - 12px); } }
+.sidebar { background: color-mix(in srgb, #fd6a2e 16%, var(--main)); }
+.sidebar__new { background: var(--hambe-orange); border-color: transparent; color: #070908; font-weight: 700; }
+.sidebar__nav-item--active { background: color-mix(in srgb, #fd6a2e 30%, transparent); }
+.session-row--active { border-color: #fd6a2e; }
+.timeline-item__user-stack .timeline-item__bubble { background: var(--hambe-orange); color: #070908; }

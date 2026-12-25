@@ -15,7 +15,41 @@ die() {
 }
 [ "$YOLO" = 0 ] || die "--yolo doesn't work with --app: the app always asks."
 
-mkdir -p "$DATA"/{agent,data,worktrees,window}
+mkdir -p "$DATA"/{agent,data,worktrees,window,phone/gate,phone/tailscale}
+chmod 700 "$DATA/phone"
+TS_IMAGE="tailscale/tailscale@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4"     # 1.104.7
+tailscale() {   # tailscale <setup|run> <folder with the gateway's socket> <docker options...>
+  local what="$1" sock="$2"; shift 2
+  docker run --rm --init --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --memory 512m --read-only \
+    --tmpfs /tmp --mount "type=bind,source=$DATA/phone/tailscale,target=/state" -e HOME=/tmp \
+    --mount "type=bind,source=$sock,target=/hambe/phone-sock" \
+    --mount "type=bind,source=$HAMBE_DIR/pi/phone/tailscale.sh,target=/tailscale.sh,readonly" "$@" --entrypoint sh "$TS_IMAGE" /tailscale.sh "$what"
+}
+ADDRESS="$DATA/phone/tailscale/address"
+case "${PHONE_DO:-}" in
+  setup)
+    say "connecting this laptop to your own Tailscale network. Open the links it shows, sign in, and allow HTTPS if it asks."
+    tailscale setup "$DATA/phone/gate" --name "hambe-phone-setup-$HAMBE_SESSION" -it || die "Tailscale is not set up."
+    [ -s "$ADDRESS" ] || die "Tailscale gave no address; try again."
+    say "done. The laptop's address for the phone app: $(cat "$ADDRESS")"
+    say "now start Hambe (hambe --app, or hambe --phone without a window), then run hambe --pair."
+    exit 0 ;;
+  pair)
+    python3 - "$DATA/phone/gate/pair.json" <<'PY2'
+import hashlib, json, os, secrets, sys, time
+code = "".join(secrets.choice("ABCDEFGHJKMNPQRSTVWXYZ23456789") for _ in range(8))
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+with os.fdopen(fd, "w") as f:
+    json.dump({"hash": hashlib.sha256(code.encode()).hexdigest(), "until": int(time.time() * 1000) + 300_000}, f)
+print(f"hambe: code for the phone app, for 5 minutes and one phone: {code[:4]}-{code[4:]}")
+PY2
+    if [ -s "$ADDRESS" ]; then say "address: $(cat "$ADDRESS")"; else say "Tailscale is not set up yet: run hambe --phone-setup first."; fi
+    exit 0 ;;
+  forget)
+    rm -f "$DATA/phone/gate/devices.json" "$DATA/phone/gate/pair.json"; say "no phone can reach Hambe until you pair one again."; exit 0 ;;
+esac
+PHONE="${HAMBE_PHONE:-0}"
+[ ! -s "$ADDRESS" ] || PHONE=1
 touch "$LIST"
 exec 9>"$DATA/lock"
 flock -n 9 || die "the app is already open."
@@ -48,14 +82,19 @@ for i in "$WORK_IMAGE|$HAMBE_DIR/pi/Dockerfile" "$APP_IMAGE|$HAMBE_DIR/pi/app/Do
 done
 
 JOB="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hambe-app.XXXXXX")"
-mkdir "$JOB/sock" "$JOB/worker"
+mkdir "$JOB/sock" "$JOB/worker" "$JOB/phone"
+mkdir "$JOB/icon"
+ICON="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hambe-app.png"
+[ -f "$ICON" ] || ICON="$HAMBE_DIR/pi/app/icon.svg"
+cp "$ICON" "$JOB/icon/icon.${ICON##*.}"
+echo ":root { --hambe-icon: url('file:///hambe/icon/icon.${ICON##*.}'); }" > "$JOB/icon/icon.css"
 APP="hambe-app-$HAMBE_SESSION"; WORKER="hambe-worker-$HAMBE_SESSION"
 PIDS=()
 WTS=()
 cleanup() {
   trap - EXIT; trap '' INT TERM HUP
   docker stop -t 8 "$APP" >/dev/null 2>&1 || true
-  docker rm -f "$APP" "$WORKER" >/dev/null 2>&1 || true
+  docker rm -f "$APP" "$WORKER" "hambe-phone-$HAMBE_SESSION" >/dev/null 2>&1 || true
   [ ${#PIDS[@]} = 0 ] || kill "${PIDS[@]}" 2>/dev/null || true
   wait 2>/dev/null || true
   rm -rf "$JOB"
@@ -98,7 +137,8 @@ export HAMBE_WINDOW_KEY="$KEY"
 SCALE="${HAMBE_APP_SCALE:-$(xrdb -query 2>/dev/null | awk '/^Xft.dpi:/ {printf "%.2f", $2/96}')}"
 docker run -d --name "$APP" "${COMMON[@]}" --network none --memory "${HAMBE_APP_MEMORY:-4g}" \
   --mount "$(m "$HAMBE_DIR/cc/.claude/commands" /hambe/commands ,readonly)" \
-  --mount "$(m "$DATA/agent" /hambe/agent)" --mount "$(m "$DATA/data" "$DATA/data")" --mount "$(m "$JOB/sock" /hambe/sock)" \
+  --mount "$(m "$DATA/agent" /hambe/agent)" --mount "$(m "$JOB/icon" /hambe/icon ,readonly)" --mount "$(m "$DATA/data" "$DATA/data")" --mount "$(m "$JOB/sock" /hambe/sock)" \
+  --mount "$(m "$JOB/phone" /hambe/phone-sock)" --mount "$(m "$DATA/phone/gate" /hambe/phone)" -e "HAMBE_PHONE=$PHONE" \
   -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_APP_USER_DATA_DIR="$DATA/data" -e PI_APP_INITIAL_WORKSPACES="$START" \
   -e PI_OFFLINE=1 -e PI_RADIUS_GATEWAY=http://127.0.0.1:9 -e SHELL=/usr/local/bin/worker-shell \
   -e HAMBE_APP=1 -e "HAMBE_ROOTS=$ROOTS" -e HAMBE_SOCK=/hambe/sock/bridge -e HAMBE_MODEL_SOCK=/hambe/sock/bridge.model \
@@ -111,6 +151,10 @@ python3 "$HAMBE_DIR/pi/app/relay.py" "tcp:127.0.0.1:$PORT" "unix:$JOB/sock/windo
 PIDS+=($!)
 sleep 0.3
 kill -0 "${PIDS[-1]}" 2>/dev/null || die "port $PORT is in use; set HAMBE_APP_PORT to another one."
+
+if [ -s "$ADDRESS" ]; then
+  tailscale run "$JOB/phone" -d --name "hambe-phone-$HAMBE_SESSION" >/dev/null && say "phone: https://$(cat "$ADDRESS")"
+fi
 
 URL="http://127.0.0.1:$PORT/#$KEY"
 say "projects: ${PROJECTS[*]}"

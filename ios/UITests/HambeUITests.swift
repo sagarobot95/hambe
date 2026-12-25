@@ -56,5 +56,9 @@ final class HambeUITests: XCTestCase {
         shot("5-new")
         app.buttons["Start"].tap()
         XCTAssert(app.descendants(matching: .any)["message"].firstMatch.waitForExistence(timeout: 10))
+        XCUIDevice.shared.appearance = .dark
+        sleep(1)
+        shot("6-dark")
+        XCUIDevice.shared.appearance = .light
     }
 }

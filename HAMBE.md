@@ -164,7 +164,7 @@ those. Closing the window stops Hambe and any running work; the threads are kept
 | Piece | Job |
 |---|---|
 | `pi/app/start` | starts the two containers, the bridge and the window; cleans up |
-| `pi/app/Dockerfile` | image `hambe-app:1.0.1-<hash>`: pi-gui by checksum, with two small patches (below), a private screen (Xvnc) and noVNC |
+| `pi/app/Dockerfile` | image `hambe-app:1.0.1-<hash>`: pi-gui by checksum, with a few small patches (below), a private screen (Xvnc) and noVNC |
 | `pi/app/inside.sh`, `web/`, `relay.py` | the private screen, shown in a Chrome window over 127.0.0.1:8791 with a new password every start |
 | `pi/app/worker.py` | git and the terminal of the app, run in the work container |
 | `pi/app/install-icon`, `from-menu` | the apps-menu icon (files in `~/.local/share` only) |
@@ -175,6 +175,12 @@ those. Closing the window stops Hambe and any running work; the threads are kept
 - **Each thread has its own `/delulu`**, session and `hambe-delegate`; a thread's question only covers that thread.
 - **Threads messaging threads:** pi-gui delivers such a message as if you had typed it. The extension therefore blocks `/` commands in
   those tools and in scheduled tasks.
+- **The phone** (`ios/README.md`): with Tailscale set up, or `HAMBE_PHONE=1`, the app keeps a second, hidden window for the iPhone app, so the phone's open
+  thread is its own. `pi/phone/gateway.js` works that window from inside the app's container and listens only on a socket; the Tailscale container
+  holds that socket and nothing else of Hambe. A phone needs a key, given once for a code from `hambe --pair` (5 minutes, 5 tries); the laptop keeps
+  only its hash. What you type on the phone counts as typed by you, `/delulu` included. Test: `python3 tests/phone_e2e.py`.
+- **Look:** the colours of the icon (preset in the Dockerfile, `pi/app/web/hambe.css`). Your picture `~/.local/share/icons/hambe-app.png`
+  is used when it exists and never goes into the repository; otherwise `pi/app/icon.svg`.
 - **Patches:** a project's `.pi` folder never loads (its code would run next to Hambe's rules); a refused message no longer leaves the
   thread on "Working".
 - **Switching off Hambe's extension** in the settings also cuts off the model: only the extension knows its address.

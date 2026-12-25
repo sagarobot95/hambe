@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
 # Add Hambe to your apps menu (only files in your own ~/.local/share). Undo: delete the two files it names.
+# Your own picture: save it as ~/.local/share/icons/hambe-app.png and run this again. It stays out of the repository.
 set -euo pipefail
 HAMBE_DIR="$(cd "$(dirname "$(readlink -f "$0")")/../.." && pwd)"
 D="${XDG_DATA_HOME:-$HOME/.local/share}"
 mkdir -p "$D/applications" "$D/icons"
-cat > "$D/icons/hambe-app.svg" <<'S'
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect x="8" y="8" width="112" height="112" rx="26" fill="#1f2937"/>
-<path d="M40 34v60M88 34v60M40 64h48" stroke="#fff" stroke-width="13" stroke-linecap="round" fill="none"/></svg>
-S
+ICON="$D/icons/hambe-app.png"
+if [ ! -f "$ICON" ]; then ICON="$D/icons/hambe-app.svg"; cp "$HAMBE_DIR/pi/app/icon.svg" "$ICON"; fi
 cat > "$D/applications/hambe-app.desktop" <<S
 [Desktop Entry]
 Type=Application
 Name=Hambe
 Comment=Your local assistant: projects and threads
 Exec=$HAMBE_DIR/pi/app/from-menu
-Icon=$D/icons/hambe-app.svg
+Icon=$ICON
 Terminal=false
 StartupWMClass=Hambe
 Categories=Development;
 S
-echo "added $D/applications/hambe-app.desktop and $D/icons/hambe-app.svg"
+echo "added $D/applications/hambe-app.desktop and $ICON"

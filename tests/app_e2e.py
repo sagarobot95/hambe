@@ -27,12 +27,17 @@ CDP = r"""
 const http=require("http");const q=[];let wake=()=>{};
 require("readline").createInterface({input:process.stdin}).on("line",l=>{q.push(l);wake()}).on("close",()=>process.exit(0));
 const go=()=>http.get("http://127.0.0.1:9222/json",r=>{let b="";r.on("data",d=>b+=d);r.on("end",()=>{
- const page=JSON.parse(b).find(p=>p.type==="page");if(!page)return setTimeout(go,100);
- const ws=new WebSocket(page.webSocketDebuggerUrl);let n=0;const w=new Map();
+ const pages=JSON.parse(b).filter(p=>p.type==="page");if(pages.length<+process.env.PAGES)return setTimeout(go,100);
+ tryPage(pages,0)});
+ }).on("error",()=>setTimeout(go,100));
+ const tryPage=(pages,i)=>{if(i>=pages.length)return setTimeout(go,100);
+ const ws=new WebSocket(pages[i].webSocketDebuggerUrl);let n=0;const w=new Map();
  ws.onmessage=e=>{const m=JSON.parse(e.data);if(w.has(m.id)){w.get(m.id)(m);w.delete(m.id)}};
  const call=(method,params={})=>new Promise(k=>{w.set(++n,k);ws.send(JSON.stringify({id:n,method,params}))});
- ws.onopen=async()=>{for(;;){while(!q.length)await new Promise(k=>wake=k);const m=JSON.parse(q.shift());const a=await call(m.method,m.params);console.log(JSON.stringify(a.result??a))}};
-})}).on("error",()=>setTimeout(go,100));go();
+ ws.onopen=async()=>{const p=await call("Runtime.evaluate",{expression:"window.piApp?(window.hambePhone?2:1):0"});
+  if(p.result?.result?.value!==1||(+process.env.PAGES>1&&!globalThis.sure)){ws.close();globalThis.sure=1;return setTimeout(()=>tryPage(pages,i+1),300)}
+  for(;;){while(!q.length)await new Promise(k=>wake=k);const m=JSON.parse(q.shift());const a=await call(m.method,m.params);console.log(JSON.stringify(a.result??a))}};
+};go();
 """
 
 
@@ -84,7 +89,7 @@ class App:
                 subprocess.run(["docker", "inspect", n], capture_output=True, text=True).stdout]
         self.app = mine[0]
         self.worker = self.app.replace("hambe-app-", "hambe-worker-")
-        self.d = subprocess.Popen(["docker", "exec", "-i", "-e", "ELECTRON_RUN_AS_NODE=1", self.app, "/opt/pi-gui/pi-gui", "-e", CDP],
+        self.d = subprocess.Popen(["docker", "exec", "-i", "-e", "ELECTRON_RUN_AS_NODE=1", "-e", f"PAGES={1 + int(env.get('HAMBE_PHONE', 0))}", self.app, "/opt/pi-gui/pi-gui", "-e", CDP],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
     def __enter__(self):
@@ -141,6 +146,8 @@ class App:
         self.click("button", "New thread")
         self.until(lambda: self.js("(()=>{const c=document.querySelector('[data-testid=new-thread-composer]');c?.focus();return !!c})()"), "New thread")
         time.sleep(0.2)
+        if name == "THREAD-B":
+            self.shot("new-thread")
         self.type(f"{text} {name}")
         return self.until(lambda: (set(self.sessions()) - before or {None}).copy().pop(), f"thread {name}")
 
@@ -205,7 +212,11 @@ def main():
     (proj / "a.txt").write_text("hello\n")
     subprocess.run("git init -q && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm init", shell=True, cwd=proj, check=True)
     before = leftovers()
+    if SHOTS and os.environ.get("HAMBE_TEST_ICON"):
+        (TMP / "data/icons").mkdir(parents=True)
+        shutil.copy(os.environ["HAMBE_TEST_ICON"], TMP / "data/icons/hambe-app.png")
     with App(env, str(proj)) as app:
+        app.shot("start")
         scenario(app, proj, calls)
     time.sleep(0.5)
     left = leftovers() - before

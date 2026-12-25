@@ -14,4 +14,9 @@ python3 /hambe/pi/app/relay.py unix:/hambe/sock/window tcp:127.0.0.1:6080 &
 openbox --config-file /hambe/pi/app/openbox.xml >/tmp/openbox.log 2>&1 &
 # --no-sandbox: Chromium's own sandbox needs rights this container doesn't have; the container is the sandbox.
 export GDK_SCALE="${HAMBE_APP_SCALE%%.*}"
-exec dbus-run-session -- /opt/pi-gui/pi-gui --no-sandbox --disable-gpu --disable-dev-shm-usage --force-device-scale-factor="$HAMBE_APP_SCALE" ${HAMBE_APP_ARGS:-}
+PHONE_ARGS=()
+if [ "${HAMBE_PHONE:-0}" = 1 ]; then
+  PHONE_ARGS=(--remote-debugging-port=9222)     # inside this container only, which has no network
+  ELECTRON_RUN_AS_NODE=1 /opt/pi-gui/pi-gui /hambe/pi/phone/gateway.js >/tmp/phone.log 2>&1 &
+fi
+exec dbus-run-session -- /opt/pi-gui/pi-gui --no-sandbox --disable-gpu --disable-dev-shm-usage --force-device-scale-factor="$HAMBE_APP_SCALE" "${PHONE_ARGS[@]}" ${HAMBE_APP_ARGS:-}

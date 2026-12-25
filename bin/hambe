@@ -22,6 +22,10 @@ while [ $# -gt 0 ]; do
     --awake) AWAKE=1; shift ;;
     --claude) FRONT=claude; shift ;;
     --app) FRONT=app; shift ;;
+    --phone) FRONT=app; AWAKE=1; export HAMBE_APP_WINDOW=0; shift ;;
+    --phone-setup) FRONT=app; export PHONE_DO=setup; shift ;;
+    --pair) FRONT=app; export PHONE_DO=pair; shift ;;
+    --unpair) FRONT=app; export PHONE_DO=forget; shift ;;
     *) break ;;
   esac
 done
@@ -32,6 +36,9 @@ hambe            start Hambe in the current folder (approvals on). It runs on Pi
 hambe --app [folder...]
                  open the Hambe app: a window with your projects and threads, in Docker, with the same rules.
                  Name a folder once to add it as a project; after that plain `hambe --app` is enough.
+hambe --phone-setup / --pair / --unpair
+                 let the Hambe iPhone app in: once connect Tailscale, then a code per phone; --unpair shuts them all out.
+hambe --phone    the app without its window, laptop kept awake, for using Hambe from the phone.
 hambe --claude   start the previous Hambe, on Claude Code (same local model, same rules, not in Docker).
                  Use it when a build needs tools that are installed on the laptop, such as ROS or CUDA.
 hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the current folder, its

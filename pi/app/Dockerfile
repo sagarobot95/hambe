@@ -15,7 +15,37 @@ RUN dpkg-deb -x /pi-gui.deb /x && cd /x/opt/pi-gui/resources \
   && test "$(grep -c 'record.promptStarting = true;' $f)" = 1 && test "$(grep -c '^            if (isExtensionCommand) {$' $f)" = 1 \
   && sed -i -e 's/record\.promptStarting = true;/& record.lastBefore = session.messages.at(-1);/' \
        -e 's/^            if (isExtensionCommand) {$/            if (runId \&\& record.runningRunId === runId \&\& !session.isStreaming \&\& session.messages.at(-1) === record.lastBefore) { record.status = "idle"; record.runningRunId = undefined; await this.syncRecordAfterSessionMutation(record, { emitUpdate: true }); }\n&/' $f \
-  && mkdir /novnc && cd /novnc && npm pack @novnc/novnc@1.7.0 && tar xzf *.tgz && chmod -R a+rX /x /novnc
+  && mkdir /novnc && chmod -R a+rX /x && cd /novnc && npm pack @novnc/novnc@1.7.0 && tar xzf *.tgz && chmod -R a+rX /x /novnc
+
+# With HAMBE_PHONE=1 the app keeps a second, hidden window: the one the phone works in (pi/phone/gateway.js).
+RUN <<'P' node
+const fs = require("fs"), f = "/x/opt/pi-gui/resources/app/out/main/main.js";
+let s = fs.readFileSync(f, "utf8");
+const put = (a, b) => { if (s.split(a).length !== 2) throw new Error("patch no longer fits: " + a); s = s.replace(a, () => b); };
+put('  window.once("ready-to-show", () => {\n    if (!backgroundTestMode) {', '  window.once("ready-to-show", () => {\n    if (!backgroundTestMode && !window.hambePhone) {');
+put("\n  createAppWindow();\n", `\n  createAppWindow();
+  if (process.env.HAMBE_PHONE === "1") {
+    const phone = createAppWindow();
+    phone.hambePhone = true;
+    phone.webContents.setBackgroundThrottling(false);
+    phone.webContents.on("did-finish-load", () => phone.webContents.executeJavaScript("window.hambePhone = 1; 0"));
+  }\n`);
+fs.writeFileSync(f, s);
+// Hambe's colours in place of pi-gui's default ones, and its stylesheet (pi/app/web/hambe.css, read when the app starts).
+const dir = "/x/opt/pi-gui/resources/app/out/renderer/", js = dir + "assets/" + fs.readdirSync(dir + "assets").find((n) => /^index-.*\.js$/.test(n));
+for (const file of [f, js]) {
+  let t = fs.readFileSync(file, "utf8"), n = 0;
+  const swap = (re, to) => { t = t.replace(re, () => (n++, to)); };
+  swap(/"#ffffff",\s*"#282825",\s*"#526795"/, '"#fffaf6", "#1a100b", "#d93d0c"');
+  swap(/"#1d1d1c",\s*"#eeeeea",\s*"#9aaed8"/, '"#120c09", "#fff0e8", "#fd8036"');
+  swap(/name:\s*"Default",\s*description:\s*"The pi-gui palette\."/, 'name: "Hambe", description: "The colours of Hambe\'s icon."');
+  if (n !== 3) throw new Error("the colours no longer fit: " + file);
+  if (file === js) t = t.replace(/Ask pi (anything|to)/g, "Ask Hambe $1");
+  fs.writeFileSync(file, t);
+}
+const page = fs.readFileSync(dir + "index.html", "utf8");
+fs.writeFileSync(dir + "index.html", page.replace("</head>", '<link rel="stylesheet" href="file:///hambe/pi/app/web/hambe.css"></head>'));
+P
 
 FROM ubuntu:24.04
 RUN apt-get update && apt-get install -y --no-install-recommends \

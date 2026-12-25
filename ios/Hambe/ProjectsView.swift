@@ -83,7 +83,7 @@ struct NewThreadView: View {
                 Picker("Project", selection: $project) { ForEach(store.projects) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
                 TextField("What should Hambe do?", text: $text, axis: .vertical).lineLimit(4...10).focused($typing).accessibilityIdentifier("prompt")
                     .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Toggle("Work on a separate copy (git worktree)", isOn: $worktree).tint(Theme.orange)
+                Toggle("Separate copy (git worktree)", isOn: $worktree).tint(Theme.orange)
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
                 Button(busy ? "Starting…" : "Start") {
                     busy = true
