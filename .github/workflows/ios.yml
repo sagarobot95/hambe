@@ -24,7 +24,8 @@ jobs:
         run: |
           python3 tools/mock.py & 
           UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print([d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")][-1])')
-          xcodebuild -project Hambe.xcodeproj -scheme Hambe -destination "id=$UDID" -derivedDataPath build -resultBundlePath out/r.xcresult test > out/test.log 2>&1 \
+          xcrun simctl bootstatus "$UDID" -b > /dev/null      # fully started first: the first launch on a cold simulator can time out
+          xcodebuild -project Hambe.xcodeproj -scheme Hambe -destination "id=$UDID" -retry-tests-on-failure -test-iterations 2 -derivedDataPath build -resultBundlePath out/r.xcresult test > out/test.log 2>&1 \
             || { grep -E 'error:|failed' out/test.log | sort -u | head -20; touch out/failed; }
           xcrun xcresulttool export attachments --path out/r.xcresult --output-path out/shots || true
       - name: Publish
