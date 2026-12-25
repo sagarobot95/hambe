@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Draw the plain app icons (an H on orange) as loose files, without any library. usage: icons.py <folder>"""
+"""Draw the plain app icons (an H on yellow) as loose files, without any library. usage: icons.py <folder>"""
 import struct
 import sys
 import zlib
@@ -14,7 +14,7 @@ def png(n):
             u, v = x / n, y / n
             bar = (0.28 < u < 0.39 or 0.61 < u < 0.72) and 0.25 < v < 0.75 or 0.3 < u < 0.7 and 0.445 < v < 0.555
             k = (u + v) / 2
-            rows += bytes((7, 9, 8)) if bar else bytes((0xFD, round(0x80 + (0x4F - 0x80) * k), round(0x36 + (0x2A - 0x36) * k)))
+            rows += bytes((0x1C, 0x0B, 0x04)) if bar else bytes((0xFF, round(0xDC + (0xC4 - 0xDC) * k), round(0x2E * (1 - k))))
     c = lambda t, b: struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b))  # noqa: E731
     return b"\x89PNG\r\n\x1a\n" + c(b"IHDR", struct.pack(">2I5B", n, n, 8, 2, 0, 0, 0)) + c(b"IDAT", zlib.compress(rows)) + c(b"IEND", b"")
 

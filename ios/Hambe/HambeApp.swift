@@ -3,11 +3,20 @@ import SwiftUI
 @main
 struct HambeApp: App {
     @State private var store = Store()
+    /// The UI test takes a picture of the dark colours.
+    private var dark: Bool {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["HAMBE_DARK"] != nil
+        #else
+        return false
+        #endif
+    }
     var body: some Scene {
         WindowGroup {
             Group { if store.api == nil { PairView() } else { ProjectsView() } }
                 .environment(store)
                 .tint(Theme.accent)
+                .preferredColorScheme(dark ? .dark : nil)
         }
     }
 }
@@ -36,7 +45,7 @@ struct PairView: View {
                         busy = false
                     }
                 }
-                .buttonStyle(OrangeButton()).disabled(busy || address.isEmpty || code.isEmpty)
+                .buttonStyle(YellowButton()).disabled(busy || address.isEmpty || code.isEmpty)
             }
             .padding(24).frame(maxWidth: 480).frame(maxWidth: .infinity)
         }

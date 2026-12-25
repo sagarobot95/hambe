@@ -56,9 +56,18 @@ final class HambeUITests: XCTestCase {
         shot("5-new")
         app.buttons["Start"].tap()
         XCTAssert(app.descendants(matching: .any)["message"].firstMatch.waitForExistence(timeout: 10))
-        XCUIDevice.shared.appearance = .dark
-        sleep(1)
-        shot("6-dark")
-        XCUIDevice.shared.appearance = .light
+    }
+
+    func test3Dark() {
+        continueAfterFailure = false
+        app.launchEnvironment = ["HAMBE_ADDRESS": "http://localhost:8787", "HAMBE_TOKEN": "test", "HAMBE_DARK": "1"]
+        app.launch()
+        let row = app.staticTexts["Fix the calculator"]
+        XCTAssert(row.waitForExistence(timeout: 20))
+        shot("6-dark-projects")
+        row.tap()
+        XCTAssert(app.descendants(matching: .any)["message"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssert(app.staticTexts["The check passes."].waitForExistence(timeout: 10))
+        shot("7-dark-thread")
     }
 }

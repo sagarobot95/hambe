@@ -9,7 +9,7 @@ from PIL import Image
 
 src, picture, dst = sys.argv[1:]
 im = Image.open(picture).convert("RGBA")
-flat = Image.new("RGBA", im.size, (0xFD, 0x66, 0x2B, 255))     # iPhone icons have no see-through corners
+flat = Image.new("RGBA", im.size, im.getpixel((im.width // 2, im.height // 50))[:3] + (255,))  # iPhone icons have no see-through corners
 flat.alpha_composite(im)
 flat = flat.convert("RGB")
 done = 0

@@ -19,7 +19,7 @@ struct ProjectsView: View {
                             NavigationLink(value: ref) { Row(thread: t) }
                                 .listRowBackground(Theme.card)
                                 .swipeActions {
-                                    Button("Archive") { Task { do { try await store.api?.archive(ref) } catch { store.problem = Store.explain(error) } } }.tint(Theme.orange)
+                                    Button("Archive") { Task { do { try await store.api?.archive(ref) } catch { store.problem = Store.explain(error) } } }.tint(Theme.rust)
                                 }
                         }
                     } header: { Label(p.name, systemImage: "folder.fill").foregroundStyle(Theme.accent).textCase(nil).font(.headline) }
@@ -51,10 +51,10 @@ private struct Row: View {
     var body: some View {
         HStack(spacing: 12) {
             Group {
-                if thread.question { Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.orange) }
+                if thread.question { Image(systemName: "questionmark.circle.fill").foregroundStyle(Theme.accent) }
                 else if thread.status == "running" { ProgressView() }
                 else if thread.status == "failed" { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.red) }
-                else { Circle().fill(thread.unseen ? Theme.orange : .clear).frame(width: 9, height: 9) }
+                else { Circle().fill(thread.unseen ? Theme.accent : .clear).frame(width: 9, height: 9) }
             }
             .frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
@@ -83,7 +83,7 @@ struct NewThreadView: View {
                 Picker("Project", selection: $project) { ForEach(store.projects) { Text($0.name).tag($0.id) } }.pickerStyle(.menu)
                 TextField("What should Hambe do?", text: $text, axis: .vertical).lineLimit(4...10).focused($typing).accessibilityIdentifier("prompt")
                     .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                Toggle("Separate copy (git worktree)", isOn: $worktree).tint(Theme.orange)
+                Toggle("Separate copy (git worktree)", isOn: $worktree).tint(Theme.rust)
                 if !problem.isEmpty { Text(problem).foregroundStyle(.red) }
                 Button(busy ? "Starting…" : "Start") {
                     busy = true
@@ -96,7 +96,7 @@ struct NewThreadView: View {
                         busy = false
                     }
                 }
-                .buttonStyle(OrangeButton()).disabled(busy || project.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .buttonStyle(YellowButton()).disabled(busy || project.isEmpty || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 Spacer()
             }
             .padding(20).background(Theme.background)

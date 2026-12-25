@@ -58,7 +58,7 @@ struct ThreadView: View {
 
     private func round(_ symbol: String, _ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).font(.headline).foregroundStyle(Theme.black).frame(width: 40, height: 40).background(Theme.gradient, in: Circle())
+            Image(systemName: symbol).font(.headline).foregroundStyle(Theme.ink).frame(width: 40, height: 40).background(Theme.gradient, in: Circle())
         }
         .accessibilityLabel(label)
     }
@@ -93,7 +93,7 @@ private struct ItemView: View {
     var body: some View {
         switch item.kind {
         case "user":
-            Text(item.text).textSelection(.enabled).foregroundStyle(Theme.black).padding(.horizontal, 14).padding(.vertical, 10)
+            Text(item.text).textSelection(.enabled).foregroundStyle(Theme.ink).padding(.horizontal, 14).padding(.vertical, 10)
                 .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
         case "hambe":
@@ -164,12 +164,12 @@ private struct QuestionCard: View {
             Button("Cancel", role: .cancel) { answer(nil) }.frame(maxWidth: .infinity)
         }
         .padding(14).background(Theme.card, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.orange, lineWidth: 1.5))
+        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.accent, lineWidth: 1.5))
         .onAppear { text = question.initial }
     }
 
     private func choice(_ label: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(label).frame(maxWidth: .infinity).padding(.vertical, 10) }
-            .foregroundStyle(Theme.black).background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .foregroundStyle(Theme.ink).background(Theme.gradient, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
     }
 }

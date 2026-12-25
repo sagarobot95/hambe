@@ -3,13 +3,19 @@ import UIKit
 
 /// The colours of Hambe's icon.
 enum Theme {
-    static let orange = Color(red: 0xFD / 255, green: 0x6A / 255, blue: 0x2E / 255)
-    static let gradient = LinearGradient(colors: [Color(red: 0xFD / 255, green: 0x80 / 255, blue: 0x36 / 255), Color(red: 0xFD / 255, green: 0x4F / 255, blue: 0x2A / 255)],
-                                         startPoint: .topLeading, endPoint: .bottomTrailing)
-    static let black = Color(red: 0x07 / 255, green: 0x09 / 255, blue: 0x08 / 255)
-    static let accent = dynamic(0xD93D0C, 0xFD8036)
-    static let background = dynamic(0xFFFAF6, 0x120C09)
-    static let card = dynamic(0xFFEEE3, 0x24170F)
+    static let yellow = rgb(0xFFD302)
+    static let rust = rgb(0xA93D1B)
+    static let gradient = LinearGradient(colors: [rgb(0xFFDC2E), rgb(0xFFC400)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    /// Text on yellow.
+    static let ink = rgb(0x1C0B04)
+    /// Text and small marks: yellow can't be read on a light page.
+    static let accent = dynamic(0xA93D1B, 0xFFD302)
+    static let background = dynamic(0xFFFCF0, 0x160C07)
+    static let card = dynamic(0xFFF3C4, 0x2C1A0F)
+
+    private static func rgb(_ v: UInt32) -> Color {
+        Color(red: Double(v >> 16 & 255) / 255, green: Double(v >> 8 & 255) / 255, blue: Double(v & 255) / 255)
+    }
 
     private static func dynamic(_ light: UInt32, _ dark: UInt32) -> Color {
         Color(UIColor { t in
@@ -34,10 +40,10 @@ struct HambeIcon: View {
     }
 }
 
-struct OrangeButton: ButtonStyle {
+struct YellowButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.font(.headline).foregroundStyle(Theme.black).frame(maxWidth: .infinity).padding(.vertical, 14)
+        configuration.label.font(.headline).foregroundStyle(Theme.ink).frame(maxWidth: .infinity).padding(.vertical, 14)
             .background(Theme.gradient, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .opacity(enabled ? (configuration.isPressed ? 0.75 : 1) : 0.4)
     }
