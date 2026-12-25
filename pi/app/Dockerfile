@@ -36,15 +36,15 @@ const dir = "/x/opt/pi-gui/resources/app/out/renderer/", js = dir + "assets/" + 
 for (const file of [f, js]) {
   let t = fs.readFileSync(file, "utf8"), n = 0;
   const swap = (re, to) => { t = t.replace(re, () => (n++, to)); };
-  swap(/"#ffffff",\s*"#282825",\s*"#526795"/, '"#fffaf6", "#1a100b", "#d93d0c"');
-  swap(/"#1d1d1c",\s*"#eeeeea",\s*"#9aaed8"/, '"#120c09", "#fff0e8", "#fd8036"');
+  swap(/"#ffffff",\s*"#282825",\s*"#526795"/, '"#fffcf0", "#1c0b04", "#a93d1b"');
+  swap(/"#1d1d1c",\s*"#eeeeea",\s*"#9aaed8"/, '"#160c07", "#fff3dc", "#ffd302"');
   swap(/name:\s*"Default",\s*description:\s*"The pi-gui palette\."/, 'name: "Hambe", description: "The colours of Hambe\'s icon."');
   if (n !== 3) throw new Error("the colours no longer fit: " + file);
   if (file === js) t = t.replace(/Ask pi (anything|to)/g, "Ask Hambe $1");
   fs.writeFileSync(file, t);
 }
 const page = fs.readFileSync(dir + "index.html", "utf8");
-fs.writeFileSync(dir + "index.html", page.replace("</head>", '<link rel="stylesheet" href="file:///hambe/pi/app/web/hambe.css"></head>'));
+fs.writeFileSync(dir + "index.html", page.replace("</head>", '<link rel="stylesheet" href="file:///hambe/pi/app/web/hambe.css"><script defer src="file:///hambe/pi/app/web/tabs.js"></script></head>'));
 P
 
 FROM ubuntu:24.04

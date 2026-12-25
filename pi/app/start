@@ -105,6 +105,7 @@ trap 'exit 130' INT TERM HUP
 
 m() { printf 'type=bind,source=%s,target=%s%s' "$1" "$2" "${3:-}"; }
 ROOTS="$DATA/worktrees"; START=""
+CHATS="$DATA/chats/Chats"; mkdir -p "$CHATS"      # an empty folder, so that chats are a workspace of their own in pi-gui
 COMMON=(--init --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges --pids-limit 2048
         --tmpfs "$HOME:uid=$(id -u),gid=$(id -g),mode=700,exec,size=2g" --tmpfs /tmp:exec,size=2g
         --mount "$(m /etc/localtime /etc/localtime ,readonly)" --mount "$(m "$DATA/worktrees" "$DATA/worktrees")"
@@ -120,7 +121,7 @@ done
 docker run -d --rm --name "$WORKER" "${COMMON[@]}" --memory "${HAMBE_PI_MEMORY:-8g}" \
   --entrypoint python3 "$WORK_IMAGE" /hambe/pi/app/worker.py serve >/dev/null
 
-(cd "${PROJECTS[0]}" && HAMBE_ROOTS="$ROOTS" HAMBE_WORKER="$WORKER" \
+(cd "${PROJECTS[0]}" && HAMBE_ROOTS="$ROOTS:$CHATS" HAMBE_CHATS="$CHATS" HAMBE_WORKER="$WORKER" \
   exec python3 "$HAMBE_DIR/pi/bridge.py" "$JOB/sock/bridge") </dev/null >"$JOB/bridge.log" 2>&1 9>&- &
 PIDS+=($!)
 for _ in $(seq 100); do [ -S "$JOB/sock/bridge" ] && [ -S "$JOB/worker/sock" ] && break; sleep 0.05; done
@@ -139,7 +140,7 @@ docker run -d --name "$APP" "${COMMON[@]}" --network none --memory "${HAMBE_APP_
   --mount "$(m "$HAMBE_DIR/cc/.claude/commands" /hambe/commands ,readonly)" \
   --mount "$(m "$DATA/agent" /hambe/agent)" --mount "$(m "$JOB/icon" /hambe/icon ,readonly)" --mount "$(m "$DATA/data" "$DATA/data")" --mount "$(m "$JOB/sock" /hambe/sock)" \
   --mount "$(m "$JOB/phone" /hambe/phone-sock)" --mount "$(m "$DATA/phone/gate" /hambe/phone)" -e "HAMBE_PHONE=$PHONE" \
-  -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_APP_USER_DATA_DIR="$DATA/data" -e PI_APP_INITIAL_WORKSPACES="$START" \
+  -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_APP_USER_DATA_DIR="$DATA/data" -e PI_APP_INITIAL_WORKSPACES="$START:$CHATS" -e "HAMBE_CHATS=$CHATS" --mount "$(m "$CHATS" "$CHATS")" \
   -e PI_OFFLINE=1 -e PI_RADIUS_GATEWAY=http://127.0.0.1:9 -e SHELL=/usr/local/bin/worker-shell \
   -e HAMBE_APP=1 -e "HAMBE_ROOTS=$ROOTS" -e HAMBE_SOCK=/hambe/sock/bridge -e HAMBE_MODEL_SOCK=/hambe/sock/bridge.model \
   -e HAMBE_WINDOW_KEY -e "HAMBE_APP_SCALE=${SCALE:-1}" -e "HAMBE_APP_ARGS=${HAMBE_APP_ARGS:-}" --workdir "$HOME" "$APP_IMAGE" >/dev/null

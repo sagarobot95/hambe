@@ -24,6 +24,7 @@ const changed = () => { bumping ??= setTimeout(() => { bumping = undefined; rev+
 // Runs in the window: everything the gateway needs from pi-gui.
 const HELPERS = `(() => {
   if (window.hambe) return;
+  const CHATS = ${JSON.stringify(process.env.HAMBE_CHATS || "")};
   const app = window.piApp, ping = () => window.hambeChanged("");
   app.onStateChanged(ping); app.onSelectedTranscriptChanged(ping);
   const errors = {};
@@ -38,7 +39,7 @@ const HELPERS = `(() => {
   const send = (ws, id, text, opts) => { delete errors[id]; app.submitComposer(text, opts).then(st => { if (st?.lastError) errors[id] = st.lastError; }, e => { errors[id] = String(e.message ?? e); }).finally(ping); };
   window.hambe = {
     async list() { const st = await app.getState();
-      return st.workspaces.map(w => ({ id: w.id, name: w.name ?? w.path.split("/").pop(), threads: w.sessions.filter(s => !s.archivedAt).map(s => ({
+      return st.workspaces.map(w => ({ id: w.id, name: w.name ?? w.path.split("/").pop(), chat: !!CHATS && w.path === CHATS, threads: w.sessions.filter(s => !s.archivedAt).map(s => ({
         id: s.id, title: s.title, status: s.status, updatedAt: s.updatedAt, preview: cut(s.preview, 160), unseen: !!s.hasUnseenUpdate, question: !!question(st, w.id, s.id) }))
         .sort((a, b) => a.updatedAt < b.updatedAt ? 1 : -1) })); },
     async thread(ws, id) { const st = await open(ws, id), s = find(st, ws, id);

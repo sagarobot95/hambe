@@ -101,6 +101,13 @@ def scenario(app, ph, proj, env):
     w = d["projects"][0]["id"]
     check("the phone sees the same projects and threads", d["projects"][0]["name"] == "proj" and d["projects"][0]["threads"][0]["id"] == lap, d)
 
+    chat = next((p for p in d["projects"] if p.get("chat")), None)
+    check("the phone knows which space is for chats", chat and chat["name"] == "Chats" and not d["projects"][0]["chat"], d)
+    a.SCRIPTS["THREAD-Q"] = [("bash", {"command": "touch chat.txt"}), "Only the web here."]
+    s, r = ph("POST", "/v1/threads", {"workspace": chat["id"], "text": "from the phone THREAD-Q"})
+    th = ph.until(lambda: (lambda x: x if x["status"] == "idle" and "Only the web here." in [m["text"] for m in x["items"]] else None)(ph.thread(chat["id"], r["id"])), "the chat")
+    check("a chat from the phone has the web and no commands", "web search on" in th["note"] and "chat.txt" not in str(list(proj.iterdir())), th)
+
     a.SCRIPTS["THREAD-P"] = [("bash", {"command": "touch phone.txt"}), ("bash", {"command": "touch no.txt"}), ("bash", {"command": "claude -p hi"}), "All done."]
     s, r = ph("POST", "/v1/threads", {"workspace": w, "text": "from the phone THREAD-P"})
     check("the phone starts a thread", s == 200 and r.get("id"), r)

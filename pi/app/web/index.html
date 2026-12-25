@@ -7,6 +7,15 @@
   #note{position:fixed;inset:0;display:grid;place-items:center;color:#ccc;font:16px system-ui;pointer-events:none}
 </style>
 <div id="screen"></div><div id="note">Starting Hambe…</div>
+<script>
+// If the window's own code hasn't started after 6 seconds, load it again (3 times at most).
+setTimeout(() => {
+  const n = +(sessionStorage.getItem("reloads") || 0);
+  if (window.started) return;
+  if (n < 3) { sessionStorage.setItem("reloads", n + 1); location.reload(); }
+  else document.getElementById("note").textContent = "The window could not start. Close it and open Hambe again.";
+}, 6000);
+</script>
 <script type="module">
 import RFB from "./core/rfb.js";
 const key = location.hash.slice(1), note = document.getElementById("note");
@@ -31,5 +40,6 @@ async function paste() {
   } catch {}
 }
 addEventListener("focus", () => { rfb?.focus(); paste(); });
+window.started = true; sessionStorage.removeItem("reloads");
 connect();
 </script></html>

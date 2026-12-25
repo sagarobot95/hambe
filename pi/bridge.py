@@ -37,8 +37,11 @@ from urllib.parse import urlsplit
 HAMBE_DIR = Path(os.environ.get("HAMBE_DIR") or Path(__file__).resolve().parents[1])
 ROOTS = [Path(p).resolve() for p in (os.environ.get("HAMBE_ROOTS") or os.getcwd()).split(":")]
 WORKER = os.environ.get("HAMBE_WORKER", "")
+CHATS = os.environ.get("HAMBE_CHATS", "")      # the app's folder for chats: web search without /delulu, and no files, commands or builds
+CHAT_TOOLS = ("web_search", "delegate")        # delegate still needs /delulu
 CONNECT_WAIT_S = 120
 HOOK_TIMEOUT_S = 30
+NOT_IN_CHATS = "Chats can only search the web and plan. Work on files and commands belongs in a project."
 
 
 class Conversation:
@@ -51,6 +54,8 @@ class Conversation:
         self.env = dict(os.environ, HAMBE_SESSION=f"{base}-{key}", HAMBE_GRANT_FILE=str(self.grant),
                         HAMBE_PENDING_FILE=str(self.grant.with_name(self.grant.name.replace("grant", "pending"))))
         self.lock, self.proc, self.n = threading.Lock(), None, 0
+        self.chat = bool(CHATS) and (cwd == Path(CHATS).resolve() or Path(CHATS).resolve() in cwd.parents)
+        self.env["HAMBE_CHAT"] = "1" if self.chat else ""
 
     def revoke(self):
         self.grant.unlink(missing_ok=True)
@@ -101,9 +106,14 @@ class Bridge:
             return c
 
     def op_tools(self, _m, c, _emit):
-        return {"tools": c.delegate("tools/list", {})["tools"]}
+        tools = c.delegate("tools/list", {})["tools"]
+        if c.chat:
+            tools = [dict(t, description=t["description"].replace("Needs /delulu. ", "")) for t in tools if t["name"] in CHAT_TOOLS]
+        return {"tools": tools}
 
     def op_call(self, m, c, _emit):
+        if c.chat and (m["name"] not in CHAT_TOOLS or (m.get("args") or {}).get("context_files")):
+            return {"text": NOT_IN_CHATS, "isError": True}
         r = c.delegate("tools/call", {"name": m["name"], "arguments": m.get("args") or {}})
         return {"text": "\n".join(x.get("text", "") for x in r["content"]), "isError": bool(r.get("isError"))}
 
@@ -115,13 +125,16 @@ class Bridge:
                 rc, text, err = c.hook(script, args, payload)
                 if rc:
                     raise RuntimeError(f"{script} failed: {err[-300:]}")
-                out.append(text)
+                if not (c.chat and script == "delulu_gate.py" and "OFF" in text):
+                    out.append(text)
         except Exception:
             c.revoke()
             raise
         return {"text": "\n".join(t for t in out if t)}
 
     def op_guard(self, m, c, _emit):
+        if c.chat:
+            return {"block": True, "reason": NOT_IN_CHATS}
         try:
             rc, _out, err = c.hook("guard_tools.py", [], {"tool_name": m["tool"], "tool_input": m["input"]})
         except Exception as e:  # noqa: BLE001
@@ -143,6 +156,8 @@ class Bridge:
     def op_exec(self, m, c, emit):
         if not WORKER:
             raise RuntimeError("no worker container")
+        if c.chat:
+            raise RuntimeError(NOT_IN_CHATS)
         mark = f"HAMBE_EXEC={uuid.uuid4().hex}"
         self.running[m["id"]] = mark
         try:

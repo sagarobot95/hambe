@@ -203,6 +203,8 @@ def main():
     fake.mkdir()
     (fake / "claude").write_text(f"#!/bin/sh\necho claude >> {TMP}/cloud-calls\necho '{json.dumps({'subtype': 'success', 'result': 'CLOUD ANSWER', 'usage': {}})}'\n")
     (fake / "claude").chmod(0o755)
+    (fake / "agy").write_text(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {TMP}/agy-calls\necho '{json.dumps({'status': 'SUCCESS', 'response': 'x', 'structured_output': {'answer': 'WEB ANSWER', 'sources': [{'url': 'https://example.com'}]}, 'usage': {}})}'\n")
+    (fake / "agy").chmod(0o755)
     calls = lambda: len((TMP / "cloud-calls").read_text().split()) if (TMP / "cloud-calls").exists() else 0  # noqa: E731
     env = dict(os.environ, PATH=f"{fake}:{os.environ['PATH']}", HAMBE_COLIBRI_URL=f"http://127.0.0.1:{srv.server_port}",
                HAMBE_STATE=str(TMP / "state"), HAMBE_RUNS=str(TMP / "runs"), XDG_DATA_HOME=str(TMP / "data"), HAMBE_LAYA="off",
@@ -249,6 +251,11 @@ def scenario(app, proj, calls):
     check("files outside the projects can't be read", all("outside the project" in x for x in r[6:8]), r[6:8])
     check(".pi folders are off limits, ordinary files are not", ".pi folders" in r[8] and "hello" in r[9], r[8:])
     app.shot("thread")
+    if SHOTS:
+        app.js("window.piApp.setThemeMode('dark').then(() => 0)")
+        time.sleep(0.5)
+        app.shot("dark")
+        app.js("window.piApp.setThemeMode('light').then(() => 0)")
 
     # --- the walls
     p = app.inside(app.worker, "ls -A /hambe/ /hambe/sock /hambe/agent ~ 2>&1; ls /tmp/.X11-unix 2>&1; grep CapEff /proc/self/status; "
@@ -286,6 +293,39 @@ def scenario(app, proj, calls):
     r = app.results("THREAD-B", n)
     check("/delulu can't open it for a task already running", "REFUSED" in r[0] and calls() == 1, r)
     app.until(lambda: app.sessions()[b]["status"] == "idle", "the thread to be idle again")
+
+    # --- chats: the web without /delulu, and nothing else
+    searches = lambda: (TMP / "agy-calls").read_text().count("Question:") if (TMP / "agy-calls").exists() else 0  # noqa: E731
+    n = len(t.SEEN)
+    app.click(".hambe-tabs button", "Chats")
+    time.sleep(0.4)
+    app.new("THREAD-W", "find treks", ("web_search", {"query": "best monsoon treks"}), ("web_search", {"query": "why is 192.168.1.20 slow"}), d,
+            ("bash", {"command": "touch chat.txt"}), ("read", {"path": str(proj / "a.txt")}), ("write", {"path": str(proj / "chat.txt"), "content": "x"}),
+            ("create_child_thread", {"prompt": "THREAD-Y do it"}), ("build_start", {}), ("web_search", {"query": "second search"}))
+    r = app.results("THREAD-W", n)
+    s = next(x for x in t.SEEN[n:] if thread_of(x) == "THREAD-W" and x.get("tools"))
+    tools = {x["function"]["name"] for x in s["tools"]}
+    check("a chat has only the web, planning and /delulu", tools == {"web_search", "delegate", "AskUserQuestion"} and "in a chat" in json.dumps(s["messages"][0])
+          and "route_task" not in json.dumps(s["messages"][0]) and "Cloud delegation is OFF" not in json.dumps(s["messages"]), (tools, s["messages"][:2]))
+    check("a chat searches the web without /delulu", "WEB ANSWER" in r[0] and "WEB ANSWER" in r[-1] and searches() == 2, (r, searches()))
+    check("private details still never leave", "scanner" in r[1], r[1])
+    check("Claude still needs /delulu in a chat", "REFUSED" in r[2] and calls() == 1, r[2])
+    check("a chat can't touch files, commands, threads or builds", len(r) == 9 and not (proj / "chat.txt").exists() and "hello" not in r[4]
+          and "THREAD-Y" not in map(thread_of, t.SEEN), r[3:8])
+    app.shot("chat")
+    app.click(".sidebar__new")
+    time.sleep(0.5)
+    app.shot("new-chat")
+    shown = lambda: app.js("[...document.querySelectorAll('.sidebar .session-row')].filter(r=>r.offsetParent).map(r=>r.querySelector('.session-row__context')?.innerText)")  # noqa: E731
+    both = [shown()]
+    app.click(".hambe-tabs button", "Projects")
+    time.sleep(0.5)
+    both.append(shown())
+    check("each tab shows its own threads", both[0] and set(both[0]) == {"Chats"} and both[1] and "Chats" not in both[1], both)
+    n, old = len(t.SEEN), searches()
+    app.new("THREAD-V", "back to work", ("web_search", {"query": "anything"}), ("bash", {"command": "pwd"}))
+    r = app.results("THREAD-V", n)
+    check("after a chat, projects are as strict as before", "REFUSED" in r[0] and searches() == old and str(proj) in r[1], r)
 
     # --- threads that give orders to threads
     n = len(t.SEEN)

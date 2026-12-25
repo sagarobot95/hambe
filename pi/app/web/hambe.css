@@ -2,11 +2,11 @@
    --hambe-icon comes from the launcher (pi/app/start): your own picture, or icon.svg. */
 @import url("file:///hambe/icon/icon.css");
 :root:root {
-  --hambe-orange: linear-gradient(135deg, #fd8036, #fd4f2a);
-  --button-primary-bg: #fd6a2e; --button-primary-border: #fd4f2a; --button-primary-ink: #070908;
-  --button-primary-hover-bg: #fd8036; --button-primary-hover-border: #fd6a2e;
+  --hambe-yellow: linear-gradient(135deg, #ffdc2e, #ffc400);
+  --button-primary-bg: #ffd302; --button-primary-border: #ffc400; --button-primary-ink: #1c0b04;
+  --button-primary-hover-bg: #ffdc2e; --button-primary-hover-border: #ffd302;
 }
-.button--primary:not(:disabled) { background: var(--hambe-orange); border-color: transparent; }
+.button--primary:not(:disabled) { background: var(--hambe-yellow); border-color: transparent; }
 .sidebar::before { content: "Hambe"; position: absolute; top: 12px; left: 14px; height: 30px; padding-left: 39px; display: flex; align-items: center;
   font-size: 16px; font-weight: 700; color: var(--text-strong); background: var(--hambe-icon) left center / 30px 30px no-repeat; pointer-events: none; z-index: 1; }
 .new-thread__logo { width: 88px; height: 88px; background: var(--hambe-icon) center / contain no-repeat; }
@@ -14,8 +14,23 @@
 /* The sidebar button goes to the sidebar's right edge, next to the name. */
 .shell:not(.shell--sidebar-collapsed) .sidebar-toggle { left: calc(min(var(--sidebar-width), 45vw) - var(--titlebar-toggle-size) - 12px); }
 @media (max-width: 760px) { .shell:not(.shell--sidebar-collapsed) .sidebar-toggle { left: calc(min(var(--sidebar-width), 84vw) - var(--titlebar-toggle-size) - 12px); } }
-.sidebar { background: color-mix(in srgb, #fd6a2e 16%, var(--main)); }
-.sidebar__new { background: var(--hambe-orange); border-color: transparent; color: #070908; font-weight: 700; }
-.sidebar__nav-item--active { background: color-mix(in srgb, #fd6a2e 30%, transparent); }
-.session-row--active { border-color: #fd6a2e; }
-.timeline-item__user-stack .timeline-item__bubble { background: var(--hambe-orange); color: #070908; }
+.sidebar { background: color-mix(in srgb, #ffd302 22%, var(--main)); }
+.sidebar__new { background: var(--hambe-yellow); border-color: transparent; color: #1c0b04; font-weight: 700; }
+.sidebar__nav-item--active { background: color-mix(in srgb, #ffd302 45%, transparent); }
+.session-row--active { border-color: #a93d1b; }
+.timeline-item__user-stack .timeline-item__bubble { background: var(--hambe-yellow); color: #1c0b04; }
+/* Dark: yellow over near-black turns olive, so the sidebar takes the rust of the icon. */
+:root.dark .sidebar { background: color-mix(in srgb, #a93d1b 24%, var(--main)); }
+:root.dark .sidebar__nav-item--active { background: color-mix(in srgb, #a93d1b 65%, transparent); }
+:root.dark .session-row--active { border-color: #ffd302; }
+/* Chats and Projects (tabs.js). */
+.hambe-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; padding: 3px; margin-bottom: 8px; border-radius: 9px; background: color-mix(in srgb, var(--text-strong) 9%, transparent);
+  -webkit-app-region: no-drag; }
+.hambe-tabs button { padding: 5px 0; border: 0; border-radius: 7px; background: none; color: var(--text-strong); font: inherit; font-size: 13px; cursor: pointer; }
+.hambe-tabs button[aria-pressed="true"] { background: var(--main); font-weight: 700; box-shadow: 0 1px 2px #0003; }
+:root[data-hambe-tab="chats"] .sidebar [data-hambe-kind="projects"], :root[data-hambe-tab="projects"] .sidebar [data-hambe-kind="chats"] { display: none; }
+:root[data-hambe-tab="chats"] :is(.new-thread__workspace-picker, .new-thread__environment-group, .new-thread__hint-separator) { display: none; }
+:root[data-hambe-tab="chats"] :is(.sidebar__new span, .new-thread__title, .new-thread__eyebrow) { font-size: 0; }
+:root[data-hambe-tab="chats"] .sidebar__new span::after { content: "New chat"; font-size: 13px; }
+:root[data-hambe-tab="chats"] .new-thread__eyebrow::after { content: "The web and planning"; font-size: 11px; }
+:root[data-hambe-tab="chats"] .new-thread__title::after { content: "What's on your mind?"; font-size: 30px; }

@@ -175,6 +175,12 @@ those. Closing the window stops Hambe and any running work; the threads are kept
 - **Each thread has its own `/delulu`**, session and `hambe-delegate`; a thread's question only covers that thread.
 - **Threads messaging threads:** pi-gui delivers such a message as if you had typed it. The extension therefore blocks `/` commands in
   those tools and in scheduled tasks.
+- **Chats and Projects:** two tabs. Projects are for work on files, with all the rules above. Chats are for the web and planning: `web_search` works there
+  without `/delulu` (the user asked for that on 2026-12-25; the secret scanner still checks every query, and searches use the Gemini quota), Claude still needs
+  `/delulu`, and there are no files, commands, builds or other threads. A chat is a thread in the empty folder `~/.local/share/hambe-app/chats/Chats`;
+  `pi/bridge.py` (outside the containers) and `pi/hambe.ts` enforce the limits, `pi/app/web/tabs.js` only draws the tabs.
+- **Window stuck on "Starting Hambe…"** (seen once, 2026-12-25): noVNC waits for an H.264 test on the graphics card before it connects. `inside.sh` removes
+  that test, and the page reloads itself if it hasn't started after 6 seconds. Likely cause, not proven.
 - **The phone** (`ios/README.md`): with Tailscale set up, or `HAMBE_PHONE=1`, the app keeps a second, hidden window for the iPhone app, so the phone's open
   thread is its own. `pi/phone/gateway.js` works that window from inside the app's container and listens only on a socket; the Tailscale container
   holds that socket and nothing else of Hambe. A phone needs a key, given once for a code from `hambe --pair` (5 minutes, 5 tries); the laptop keeps

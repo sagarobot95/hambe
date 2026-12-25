@@ -213,9 +213,10 @@ class Refused(Exception):
     pass
 
 
-def gate(texts, pool):
+def gate(texts, pool, open_in_chats=False):
     """texts: [(source, text)]. Raises Refused with a user-facing reason."""
-    if not (active_grant() or public_project()):
+    # HAMBE_CHAT is set by pi/bridge.py for the app's chats only: the user asked for web search there without /delulu.
+    if not (active_grant() or public_project() or (open_in_chats and os.environ.get("HAMBE_CHAT") == "1")):
         raise Refused("Cloud delegation is OFF for this task. The user must start their message with /delulu "
                       "(or list the project in config/policy.json public_projects). Do the work locally, or tell "
                       "the user they can resend with /delulu.")
@@ -299,7 +300,7 @@ def tool_web_search(a):
     if not model:
         model, _note = stats.best_model("agy", "web_search",
                                         config("models").get("defaults", {}).get("web_search") or DEFAULTS["web_search"])
-    gate([("query", a["query"])], _pool("agy", model))
+    gate([("query", a["query"])], _pool("agy", model), open_in_chats=True)
     prompt = ("Search the web and answer the question below. Use current sources; prefer official docs, release "
               "pages and primary sources. Return the answer, key findings and the source URLs you used.\n\n"
               f"Question: {a['query']}")

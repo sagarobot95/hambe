@@ -9,6 +9,8 @@ Xvnc :1 -geometry 1440x900 -depth 24 -rfbport -1 -rfbunixpath /tmp/vnc -Security
      -AlwaysShared -AcceptSetDesktopSize -nolisten tcp -nolisten local >/tmp/xvnc.log 2>&1 &
 for _ in $(seq 100); do [ -S /tmp/vnc ] && [ -S /tmp/.X11-unix/X1 ] && break; sleep 0.05; done
 mkdir -p /tmp/web && cp -r /opt/novnc/core /opt/novnc/vendor /hambe/pi/app/web/. /tmp/web/
+# noVNC first tries out H.264 on the graphics card and waits for the answer, which may never come. This screen never sends H.264.
+sed -i 's/^supportsWebCodecsH264Decode = await .*$//' /tmp/web/core/util/browser.js
 websockify --web /tmp/web --unix-target=/tmp/vnc 127.0.0.1:6080 >/tmp/web.log 2>&1 &
 python3 /hambe/pi/app/relay.py unix:/hambe/sock/window tcp:127.0.0.1:6080 &
 openbox --config-file /hambe/pi/app/openbox.xml >/tmp/openbox.log 2>&1 &
