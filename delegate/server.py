@@ -164,6 +164,16 @@ TOOLS = [
         "inputSchema": {"type": "object", "properties": {}},
     },
     {
+        "name": "route_task",
+        "description": "Decide who should do a subtask: you (local Qwen), Claude or agy, and with which model. Call it "
+                       "before every delegation and follow it. Fixed rules come first (no /delulu or anything private "
+                       "-> local); only then does Laya judge how hard the task is. Local only; sends nothing.",
+        "inputSchema": {"type": "object", "properties": {
+            "task": {"type": "string", "description": "the subtask exactly as you would send it"},
+            "needs_web": {"type": "boolean", "description": "true when it needs current information from the internet"}},
+            "required": ["task"]},
+    },
+    {
         "name": "pick_model",
         "description": "Recommend the best and most efficient cloud model for a task before delegating: Laya judges "
                        "how much reasoning it needs (light/balanced/deep); measured speed (hambe-bench, real calls) "
@@ -499,6 +509,34 @@ def _pick_for(task, provider=None):
     return e, f"{tier_why}; {why}"
 
 
+def tool_route_task(a):
+    """Rules decide whether the cloud is possible at all; Laya only chooses among what is left."""
+    def out(who, why, **more):
+        return json.dumps({"who": who, **more, "why": why}, indent=1), False
+
+    if not (active_grant() or public_project()):
+        return out("local", "cloud delegation is off (the user did not type /delulu): do it yourself")
+    findings = scan(a["task"], "task")
+    if findings:
+        return out("local", "it contains private details, which stay on this machine:\n" + format_findings(findings))
+    if a.get("needs_web"):
+        return out("agy", "web search goes to Gemini", use="web_search")
+    la = laya.decide(a["task"][:800], questions=modelpick.TIER_QUESTION | {"complexity": laya.MODULE_QUESTIONS["complexity"]})
+    if la is None:
+        return out("local", "Laya is not available, so nothing says this needs a cloud model: do it yourself")
+    tier, tier_why = modelpick.tier_for(la)
+    if tier == "light":
+        return out("local", f"{tier_why}: quick enough to do yourself")
+    bars = _usage_bars()
+    speed = modelpick._speed()
+    opts = [e for e, _why in (modelpick.pick(b, tier, bars) for b in ("agy", "claude"))
+            if e and not usage.exhausted(e["pool"]) and not policy._near_limit(e["pool"], bars)]
+    if not opts:
+        return out("local", f"{tier_why}, but every cloud model is at its limit: do it yourself")
+    e = min(opts, key=lambda e: speed.get(e["model"], 1e6))
+    return out(e["builder"], f"{tier_why}; fastest {tier} model with quota left", use="delegate", model=e["model"])
+
+
 def tool_pick_model(a):
     e, why = _pick_for(a["task"], a.get("provider"))
     if not e:
@@ -618,7 +656,7 @@ HANDLERS = {"hambe_status": tool_hambe_status, "task_start": tool_task_start, "d
             "web_search": tool_web_search, "task_summary": tool_task_summary,
             "implement_analyze": tool_implement_analyze, "project_assignments": tool_project_assignments,
             "plan_checks": tool_plan_checks, "build_module": tool_build_module,
-            "run_check": tool_run_check, "pick_model": tool_pick_model, "build_start": tool_build_start, "build_status": tool_build_status, "hambe_report": tool_hambe_report, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
+            "run_check": tool_run_check, "route_task": tool_route_task, "pick_model": tool_pick_model, "build_start": tool_build_start, "build_status": tool_build_status, "hambe_report": tool_hambe_report, "lesson_propose": tool_lesson_propose, "project_memory": tool_project_memory}
 
 
 def handle(msg):

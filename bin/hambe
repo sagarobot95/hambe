@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# hambe: start the local orchestrator (Claude Code on Qwen4 via colibri), only after hambe-doctor passes.
+# hambe: start the local orchestrator (Pi on Qwen4 via colibri), only after hambe-doctor passes.
+# Pi runs in Docker (see pi/); `hambe --claude` starts the previous one, Claude Code on the same local model.
 set -euo pipefail
 
 HAMBE_DIR="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
@@ -13,17 +14,22 @@ export HAMBE_DIR HAMBE_STATE
 # folders Hambe and the CLIs need) is writable, enforced by the kernel. Hambe's hooks still apply.
 YOLO=0
 AWAKE=0
+FRONT=pi
 # Hambe's own flags come first, in any order.
 while [ $# -gt 0 ]; do
   case "$1" in
     --yolo) YOLO=1; shift ;;
     --awake) AWAKE=1; shift ;;
+    --claude) FRONT=claude; shift ;;
     *) break ;;
   esac
 done
 if [ "${1:-}" = "--help" ] || [ "${1:-}" = "-h" ]; then
   cat <<'USAGE'
-hambe            start Hambe in the current folder (approvals on)
+hambe            start Hambe in the current folder (approvals on). It runs on Pi in Docker and sees only this
+                 project; from your home folder it gets an empty folder, ~/hambe-scratch, instead.
+hambe --claude   start the previous Hambe, on Claude Code (same local model, same rules, not in Docker).
+                 Use it when a build needs tools that are installed on the laptop, such as ROS or CUDA.
 hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the current folder, its
                  ../.hambe-worktrees, and Hambe/Claude/agy state folders are writable; everything else
                  (your home, ~/hambe's code, system) is read-only. Network stays on (colibri, delegates);
@@ -31,7 +37,7 @@ hambe --yolo     start Hambe with NO approval prompts, sandboxed: only the curre
 hambe --awake    keep the laptop awake while this Hambe session runs: no suspend on idle or battery,
                  and closing the lid does not suspend. Normal behaviour returns when Hambe exits.
                  The lock screen still locks. Combine: hambe --yolo --awake
-Other arguments are passed to Claude Code (e.g. hambe -c to continue, hambe -p "..." for one prompt).
+Other arguments are passed on (e.g. hambe -c to continue, hambe -p "..." for one prompt).
 USAGE
   exit 0
 fi
@@ -54,12 +60,25 @@ if [ "$rc" -eq 2 ]; then
   "$HAMBE_DIR/bin/hambe-doctor" --quiet || exit 1
 fi
 
-# Per-launch files with absolute paths (so the hambe folder can live anywhere).
 RUN="$HAMBE_STATE/run"
 mkdir -p "$RUN"
 HAMBE_SESSION="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 export HAMBE_SESSION
 rm -f "$HAMBE_STATE/grant.json"   # a new session never inherits an old /delulu
+
+# The model's real window, from colibri.
+CTX="$(curl -sf -m 3 "$COLIBRI_URL/v1/models" | python3 -c 'import json,sys
+try: print(json.load(sys.stdin)["data"][0].get("context_length") or 65536)
+except Exception: print(65536)')"
+OUT_TOKENS="${HAMBE_MAX_OUTPUT_TOKENS:-16384}"
+
+if [ "$FRONT" = pi ]; then
+  export COLIBRI_URL MODEL_ID CTX OUT_TOKENS YOLO AWAKE
+  exec "$HAMBE_DIR/pi/start" "$@"
+fi
+
+# ---- hambe --claude ----
+# Per-launch files with absolute paths (so the hambe folder can live anywhere).
 python3 - "$HAMBE_DIR" "$RUN" <<'PY'
 import json, sys
 from pathlib import Path
@@ -95,11 +114,7 @@ settings = {
 PY
 
 # Claude Code doesn't know colibri's model, so it assumes a 1M-token window and would never compact
-# before overflowing. Read the real window from colibri and enforce it.
-CTX="$(curl -sf -m 3 "$COLIBRI_URL/v1/models" | python3 -c 'import json,sys
-try: print(json.load(sys.stdin)["data"][0].get("context_length") or 65536)
-except Exception: print(65536)')"
-OUT_TOKENS="${HAMBE_MAX_OUTPUT_TOKENS:-16384}"
+# before overflowing. Enforce the real window.
 # Claude Code clamps CLAUDE_CODE_AUTO_COMPACT_WINDOW to at least 100k, so for a smaller real window keep
 # the window at 100k and move the trigger with CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: compact at ~75% of the
 # REAL window (65,536 -> ~49k tokens), leaving room for the reply and tool output.

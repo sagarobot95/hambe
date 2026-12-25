@@ -1,6 +1,6 @@
 ---
 description: Turn a plan.md into per-module builder choices (local / Claude / agy), asked to you module by module
-argument-hint: <plan.md> [project dir]
+argument-hint: "<plan.md> [project dir]"
 ---
 The user wants to implement a plan: $ARGUMENTS
 

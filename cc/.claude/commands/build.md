@@ -1,6 +1,6 @@
 ---
 description: Build one module (or all) with the builder chosen in hambe.yaml, or override with "via"
-argument-hint: <module|all> [via local|claude|agy]
+argument-hint: "<module|all> [via local|claude|agy]"
 ---
 Build request: $ARGUMENTS
 

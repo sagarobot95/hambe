@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Start Pi in its container. Called by bin/hambe, which has checked everything and set the variables used here.
+set -euo pipefail
+PI_VERSION=1.11.0
+IMAGE="${HAMBE_PI_IMAGE:-hambe-pi:$PI_VERSION}"
+
+PROJECT="$(cd "${HAMBE_WORKDIR:-$PWD}" && pwd -P)"
+case "$PROJECT" in
+  "$HOME"|/)
+    [ "$YOLO" = 0 ] || { echo "hambe --yolo: run it inside a project folder." >&2; exit 1; }
+    PROJECT="$HOME/hambe-scratch"; mkdir -p "$PROJECT"
+    echo "hambe: not opening your whole home folder; using $PROJECT. Run hambe inside a project to work on it." ;;
+  "$HAMBE_DIR"|"$HAMBE_DIR"/*)
+    [ "$YOLO" = 0 ] || { echo "hambe --yolo: not allowed on Hambe's own code." >&2; exit 1; } ;;
+esac
+case "$HOME/" in "$PROJECT"/*) echo "hambe: $PROJECT contains your home folder; run it inside a project." >&2; exit 1 ;; esac
+
+# In a subfolder of a repository Pi needs the whole repository (git), unless that is the home folder.
+MOUNT="$PROJECT"
+TOP="$(git -C "$PROJECT" rev-parse --show-toplevel 2>/dev/null || true)"
+if [ "$YOLO" = 0 ] && [ -n "$TOP" ] && [ "$TOP" != "$HOME" ]; then MOUNT="$TOP"; fi
+
+if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  [ "$IMAGE" = "hambe-pi:$PI_VERSION" ] || { echo "hambe: Docker image $IMAGE not found." >&2; exit 1; }
+  echo "hambe: building Pi's Docker image (once, about a minute)..."
+  docker build -q --build-arg "PI_VERSION=$PI_VERSION" -t "$IMAGE" - < "$HAMBE_DIR/pi/Dockerfile" >/dev/null
+fi
+
+SESSIONS="${XDG_DATA_HOME:-$HOME/.local/share}/hambe-pi/sessions"
+WT="$(dirname "$MOUNT")/.hambe-worktrees"
+mkdir -p "$SESSIONS" "$WT"
+JOB="$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/hambe-pi.XXXXXX")"   # this session's settings and socket (sockets need a short path)
+mkdir "$JOB/agent" "$JOB/sock"
+BRIDGE=
+cleanup() {
+  [ -z "$BRIDGE" ] || { kill "$BRIDGE" 2>/dev/null; wait "$BRIDGE" 2>/dev/null; } || true
+  rm -rf "$JOB"
+  rmdir "$WT" 2>/dev/null || true
+}
+trap cleanup EXIT
+
+python3 - "$JOB/agent" <<'PY'
+import json, os, sys
+from pathlib import Path
+out, ctx, most = Path(sys.argv[1]), int(os.environ["CTX"]), int(os.environ["OUT_TOKENS"])
+model = os.environ["MODEL_ID"]
+(out / "models.json").write_text(json.dumps({"providers": {"colibri": {
+    "baseUrl": os.environ["COLIBRI_URL"] + "/v1", "api": "openai-completions", "apiKey": "local",
+    "compat": {"supportsDeveloperRole": False, "supportsReasoningEffort": False, "supportsStore": False,
+               "maxTokensField": "max_tokens", "thinkingFormat": "qwen"},
+    "models": [{"id": model, "name": "Qwen4 (this laptop)", "reasoning": True, "input": ["text"],
+                "contextWindow": ctx, "maxTokens": most,
+                "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0}}]}}}, indent=1))
+(out / "settings.json").write_text(json.dumps({
+    "defaultProvider": "colibri", "defaultModel": model, "defaultThinkingLevel": "medium",
+    "enabledModels": ["colibri/*"], "cacheWarming": "off", "quietStartup": "header", "enableAnalytics": False,
+    "defaultProjectTrust": "never", "compaction": {"reserveTokens": most, "keepRecentTokens": 12000}}, indent=1))
+PY
+
+(cd "$PROJECT" && exec python3 "$HAMBE_DIR/pi/bridge.py" "$JOB/sock/bridge") </dev/null >"$JOB/bridge.log" 2>&1 &
+BRIDGE=$!
+for _ in $(seq 100); do [ -S "$JOB/sock/bridge" ] && break; sleep 0.05; done
+[ -S "$JOB/sock/bridge" ] || { cat "$JOB/bridge.log" >&2; echo "hambe: the bridge did not start." >&2; exit 1; }
+
+m() { printf 'type=bind,source=%s,target=%s%s' "$1" "$2" "${3:-}"; }
+ARGS=(--rm -i --init --name "hambe-pi-$HAMBE_SESSION" --user "$(id -u):$(id -g)" --cap-drop ALL
+      --security-opt no-new-privileges --pids-limit 2048 --memory "${HAMBE_PI_MEMORY:-8g}" --network host
+      --tmpfs "$HOME:uid=$(id -u),gid=$(id -g),mode=700,exec,size=2g" --tmpfs /tmp:exec,size=2g
+      --mount "$(m "$MOUNT" "$MOUNT")" --mount "$(m "$WT" "$WT")"
+      --mount "$(m "$HAMBE_DIR/pi" /hambe/pi ,readonly)" --mount "$(m "$HAMBE_DIR/cc/.claude/commands" /hambe/commands ,readonly)"
+      --mount "$(m "$HAMBE_DIR/CLAUDE.md" /hambe/HAMBE-RULES.md ,readonly)"
+      --mount "$(m "$JOB/agent" /hambe/agent)" --mount "$(m "$JOB/agent/models.json" /hambe/agent/models.json ,readonly)"
+      --mount "$(m "$JOB/agent/settings.json" /hambe/agent/settings.json ,readonly)"
+      --mount "$(m "$JOB/sock" /hambe/sock)" --mount "$(m "$SESSIONS" /hambe/sessions)"
+      --mount "$(m /etc/localtime /etc/localtime ,readonly)"
+      --workdir "$PROJECT"
+      -e "HOME=$HOME" -e "USER=${USER:-hambe}" -e "TERM=${TERM:-xterm-256color}" -e "COLORTERM=${COLORTERM:-}" -e "LANG=C.UTF-8"
+      -e PI_CODING_AGENT_DIR=/hambe/agent -e PI_CODING_AGENT_SESSION_DIR=/hambe/sessions
+      -e PI_OFFLINE=1 -e PI_RADIUS_GATEWAY=http://127.0.0.1:9 -e PI_CLIPBOARD_OSC52=1
+      -e HAMBE_SOCK=/hambe/sock/bridge)
+[ "$YOLO" = 0 ] || ARGS+=(-e HAMBE_PERMISSIONS=none)
+[ ! -f "$HOME/.gitconfig" ] || ARGS+=(--mount "$(m "$HOME/.gitconfig" "$HOME/.gitconfig" ,readonly)")
+if [ -t 0 ] && [ -t 1 ]; then ARGS+=(-t); fi
+# Working on Hambe itself: its rules stay read-only for the model.
+case "$HAMBE_DIR/" in "$MOUNT"/*)
+  for d in hooks delegate config cc bin pi; do ARGS+=(--mount "$(m "$HAMBE_DIR/$d" "$HAMBE_DIR/$d" ,readonly)"); done ;;
+esac
+
+AWAKE_CMD=()
+if [ "$AWAKE" = 1 ]; then
+  AWAKE_CMD=(systemd-inhibit --what=sleep:idle:handle-lid-switch --who=Hambe --why="Hambe session in $PROJECT" --mode=block)
+  echo "hambe --awake: the laptop will not sleep (lid, idle or battery) until this session ends. Keep it plugged in and ventilated."
+fi
+[ "$YOLO" = 0 ] || echo "hambe --yolo: no approval prompts; Hambe can change $MOUNT and $WT, nothing else on the laptop."
+
+# -ne/-ns/-np/-na: only Hambe's own extension and commands load, never ones found in a project.
+rc=0
+"${AWAKE_CMD[@]}" docker run "${ARGS[@]}" "$IMAGE" \
+  -ne -e /hambe/pi/hambe.ts -ns -np --prompt-template /hambe/commands -na \
+  --append-system-prompt /hambe/HAMBE-RULES.md --append-system-prompt /hambe/pi/RULES.md "$@" || rc=$?
+exit "$rc"

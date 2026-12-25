@@ -1,6 +1,6 @@
 # Hambe — a local-first multi-agent assistant
 
-> **Status:** design draft, 2026-12-16. Nothing here is built yet.
+> **Status:** built and in use; see the phase table in §6. The orchestrator is Pi since 2026-12-25 (§3.1).
 > **Root:** `~/hambe/`. Move this folder wherever you like. Paths below are relative to it unless absolute.
 
 Hambe is the one assistant I talk to when I want to decide on or build anything. It runs locally on
@@ -119,7 +119,38 @@ Account-side settings to keep off (no code can check these): Claude **extra usag
    hambe-usaged (systemd --user)  ─▶  ~/.local/state/hambe/usage.json  ─▶  GNOME top-bar widget
 ```
 
-### 3.1 Orchestrator: Claude Code on colibri
+### 3.1 Orchestrator: Pi on colibri (since 2026-12-25)
+`hambe` starts **Pi** (pi.dev, MIT, pinned to 1.11.0) in Docker, on the local Qwen4. `hambe --claude` starts the
+previous orchestrator (§3.1b) with the same rules. Where this file says Claude Code's `Bash`/`Edit`/`Write`, Pi has
+`bash`/`edit`/`write`.
+
+| Piece | Job |
+|---|---|
+| `bin/hambe` | doctor, colibri, flags; then `pi/start` (or Claude Code with `--claude`) |
+| `pi/start` | writes Pi's settings, starts the bridge, runs the container, cleans up |
+| `pi/Dockerfile` | image `hambe-pi:1.11.0`: Ubuntu 24.04, Pi, Python, Node, gcc, git. Built on first start |
+| `pi/hambe.ts` | the Pi extension: passes on what you type, checks every bash/edit/write, asks for approval, `AskUserQuestion`, Hambe's tools |
+| `pi/bridge.py` | on the laptop: runs the unchanged `hooks/*.py` and `delegate/server.py` for the extension |
+| `pi/RULES.md` | added to `CLAUDE.md` in the system prompt: what is different on Pi |
+
+- **What the container sees:** the project (its whole git repository), `../.hambe-worktrees`, `~/.gitconfig`
+  (read-only). Not the rest of the home folder, no logins, no `claude`/`agy`, no Hambe state. No system rights; 8 GB
+  memory (`HAMBE_PI_MEMORY`). It shares the laptop's network (colibri, pip, git), so local services are reachable.
+- **Grants can't be faked:** the bridge accepts one connection, Pi's own at start, then removes the socket. If the
+  bridge fails, everything is refused.
+- **Only the local model:** Pi's own cloud logins are not kept, and another model is switched back. `/bug` uploads go
+  nowhere. Extensions, skills and settings found in a project are not loaded.
+- **Approvals:** Pi has none, so the extension asks (yes / all until I quit / no); plain look-only commands run
+  without asking. `--yolo` skips the questions, not the guard. With `-p` anything that needs approval is refused.
+- **Laya chooses:** `route_task` (new; `CLAUDE.md` always asked for it) returns who does a subtask. Rules first (no
+  `/delulu` or anything private -> local), then Laya: light -> local, else the fastest model of that tier with quota.
+- **Limit:** builds that need the laptop's own tools (ROS, CUDA) don't work in the container. Use `hambe --claude`, or
+  an image built on `hambe-pi:1.11.0` through `HAMBE_PI_IMAGE`.
+- **Conversations:** `~/.local/share/hambe-pi/sessions` (`hambe -c` continues the last one in that folder).
+- **Tests:** `python3 tests/pi_e2e.py` (Docker, about 10 s): real launcher, container and rules against a stand-in model
+  that tries to break them. Upgrading Pi: change `PI_VERSION` in `pi/start`, run it, then use it.
+
+### 3.1b Previous orchestrator: Claude Code on colibri (`hambe --claude`)
 - colibri serves Qwen4-35B-A3B (IQ3_XXS) on `127.0.0.1:8000`, model ID `qwen4-35b-a3b-colibri`,
   65K context, tool calls through the Anthropic API.
 - Launch it with a `hambe` shell command:
@@ -496,6 +527,7 @@ hambe/
 | 4 ✅ | Gemini `web_search` tool | Done 2026-12-16 live: without /delulu Hambe answered locally and said so; with /delulu, agy-Gemini searched and answered with sources, no approval prompt. |
 | 5 ✅ | `hambe-usaged` + GNOME extension | Bars visible after a reboot with no terminal open |
 | 6 ✅ | Learning from history | Done 2026-12-16, 92 tests: builder track record per topic (scored by real checks and `/verdict`) shown in every suggestion and overriding rules once ≥3 outcomes clearly disagree; delegate/web_search model kept unless measurably unreliable; `/report`. History backfilled with the 7 verified Phase 3 outcomes. |
+| 6b ✅ | Pi replaces Claude Code as the orchestrator, in Docker; `route_task` (Laya) | Done 2026-12-25: see §3.1. Not yet tried on Pi: a real cloud call, `/build` of a real module. |
 | 7 🧪 | **Experiment: snapcompact image context** (`@oh-my-pi/snapcompact`, MIT, Bun ≥ 1.4.4): render *large, background* context (project memory, task history, long docs) into PNG frames for **cloud** readers; the `.md` stays the source of truth, PNGs are a cache keyed by content hash. **Not** for Qwen (local, no quota to save, unverified reading), **not** for exact artifacts (plans, code, versions, paths), which stay text. The scanner runs on the source text before rendering. Pin the version (290 releases in 6 months). | An A/B on real Hambe context: recall of facts (numbers and paths especially) and quota tokens per call (`usage` fields) vs. plain text, for agy-Gemini and Claude. Adopt per provider only if recall holds and tokens drop meaningfully. |
 
 ## 7. Risks and open questions
