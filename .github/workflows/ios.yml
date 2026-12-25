@@ -1,0 +1,37 @@
+# Builds and tests the iPhone app on one of GitHub's Macs. The unsigned app and the test's pictures go to the release "ios-latest";
+# it is signed later on your own laptop with your own Apple ID, so no Apple account or secret is needed here.
+name: iPhone app
+on:
+  push: {branches: [main, ios-app], paths: ["ios/**", ".github/workflows/ios.yml"]}
+  workflow_dispatch:
+permissions: {contents: write}
+concurrency: {group: ios, cancel-in-progress: true}
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 40
+    defaults: {run: {working-directory: ios, shell: "bash -eo pipefail {0}"}}
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install xcodegen && python3 tools/icons.py Hambe && xcodegen
+      - name: Build for the iPhone (unsigned)
+        run: |
+          mkdir -p out
+          xcodebuild -project Hambe.xcodeproj -scheme Hambe -configuration Release -sdk iphoneos -destination generic/platform=iOS \
+            -derivedDataPath build CODE_SIGNING_ALLOWED=NO build > out/build.log 2>&1 || { grep -E 'error:' out/build.log | sort -u | head -20; exit 1; }
+          mkdir Payload && cp -R build/Build/Products/Release-iphoneos/Hambe.app Payload/ && zip -qr out/Hambe-unsigned.ipa Payload
+      - name: Test in the simulator
+        run: |
+          python3 tools/mock.py & 
+          UDID=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print([d["udid"] for v in json.load(sys.stdin)["devices"].values() for d in v if d["name"].startswith("iPhone")][-1])')
+          xcodebuild -project Hambe.xcodeproj -scheme Hambe -destination "id=$UDID" -derivedDataPath build -resultBundlePath out/r.xcresult test > out/test.log 2>&1 \
+            || { grep -E 'error:|failed' out/test.log | sort -u | head -20; touch out/failed; }
+          xcrun xcresulttool export attachments --path out/r.xcresult --output-path out/shots || true
+      - name: Publish
+        if: always()
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          rm -rf out/r.xcresult; [ ! -d out/shots ] || (cd out && zip -qr shots.zip shots); [ ! -f out/build.log ] || gzip -f out/*.log
+          gh release view ios-latest >/dev/null 2>&1 || gh release create ios-latest --prerelease --title "Hambe for iPhone (latest build)" --notes "Unsigned; see ios/README.md."
+          gh release upload ios-latest --clobber $(ls out/*.ipa out/*.zip out/*.gz 2>/dev/null)
+          [ ! -f out/failed ]

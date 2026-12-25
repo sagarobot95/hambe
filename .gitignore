@@ -3,3 +3,9 @@ __pycache__/
 *.pyc
 .venv/
 *.log
+ios/*.xcodeproj/
+ios/build/
+ios/out/
+ios/Payload/
+ios/Hambe/Info.plist
+ios/Hambe/*.png
